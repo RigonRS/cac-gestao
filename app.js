@@ -12244,15 +12244,18 @@ function waVinculoDe(chave) {
 function waClienteDe(c) {
   if (waEhGrupo(c)) return null;
   const chave = waChaveDeChat(c);
-  const direto = window._wa.clientesIdx[chave];
-  if (direto) return direto;
   const v = waVinculoDe(chave);
-  if (v && v.tipo === 'cliente') return (window._wa.clientes || []).find(x => String(x.id) === String(v.id)) || null;
-  return null;
+  if (v && v.tipo === 'nenhum') return null;               // desvinculado pelo operador
+  if (v && v.tipo === 'cliente') {
+    const manual = (window._wa.clientes || []).find(x => String(x.id) === String(v.id));
+    if (manual) return manual;
+  }
+  return window._wa.clientesIdx[chave] || null;            // pelo celular do cadastro
 }
 function waClubeDe(c) {
   if (waEhGrupo(c)) return null;
   const v = waVinculoDe(waChaveDeChat(c));
+  if (v && v.tipo === 'nenhum') return null;
   if (v && v.tipo === 'clube') return (window._wa.clubes || []).find(x => String(x.id) === String(v.id)) || null;
   return null;
 }
@@ -13083,6 +13086,27 @@ async function waVincular(id) {
   } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
 
+// Desvincula o número do cadastro (cliente ou clube). Vale também quando o vínculo era automático
+// (celular do cadastro): fica gravado como "nenhum" e o servidor deixa de arquivar na pasta do cliente.
+async function waDesvincular() {
+  const jid = window._wa.jidAtivo; if (!jid) return;
+  const chat = window._wa.chats.find(x => x.jid === jid) || { jid };
+  const chave = waChaveDeChat(chat);
+  if (!chave) { toast('Não foi possível identificar o número deste contato.', 'error'); return; }
+  const cad = waClienteDe(chat) || waClubeDe(chat);
+  if (!cad) return;
+  if (!confirm(`Desvincular este número do cadastro de ${cad.Title}?\n\nA conversa deixa de aparecer com o nome do cadastro e os arquivos recebidos deste número não vão mais para a pasta dele. Dá para vincular de novo depois.`)) return;
+  try {
+    showLoading();
+    window._wa.vinculos = window._wa.vinculos || {};
+    window._wa.vinculos[chave] = { tipo: 'nenhum', por: getCurrentUserName(), em: hojeISO(), antes: String(cad.id) };
+    await App.graph._writeFile('whatsapp_vinculos', window._wa.vinculos);
+    toast('Número desvinculado do cadastro.', 'success');
+    document.getElementById('wa-modal-perfil')?.remove();
+    waRenderHeader(); waRenderLista();
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
+}
+
 // ---- Perfil do contato (estilo WhatsApp): número, mídias e processos em aberto ----
 async function waAbrirPerfil() {
   const jid = window._wa.jidAtivo; if (!jid) return;
@@ -13129,9 +13153,9 @@ async function waAbrirPerfil() {
               </div>`).join('')}
             </div>` : ''}
           ${cli
-            ? `<div style="margin-bottom:16px"><button class="btn btn-primary btn-sm" style="width:100%;margin-bottom:8px" onclick="document.getElementById('wa-modal-perfil').remove();navigate('clientes/perfil',{id:'${escJs(String(cli.id))}'})"><i class="bi bi-person-lines-fill me-1"></i>Abrir cadastro de ${esc(cli.Title)}</button><button class="btn btn-outline btn-sm" style="width:100%" onclick="waAbrirVincular('cliente')"><i class="bi bi-pencil me-1"></i>Alterar cadastro vinculado</button><button class="btn btn-outline btn-sm" style="width:100%;margin-top:8px" onclick="waConsultarAcervo('${escJs(String(cli.id))}')"><i class="bi bi-shield-fill me-1"></i>Consultar acervo</button><button class="btn btn-outline btn-sm" style="width:100%;margin-top:8px" onclick="waConsultarValidades('${escJs(String(cli.id))}')"><i class="bi bi-calendar-check me-1"></i>Consultar Validades</button></div>`
+            ? `<div style="margin-bottom:16px"><button class="btn btn-primary btn-sm" style="width:100%;margin-bottom:8px" onclick="document.getElementById('wa-modal-perfil').remove();navigate('clientes/perfil',{id:'${escJs(String(cli.id))}'})"><i class="bi bi-person-lines-fill me-1"></i>Abrir cadastro de ${esc(cli.Title)}</button><button class="btn btn-outline btn-sm" style="width:100%" onclick="waAbrirVincular('cliente')"><i class="bi bi-pencil me-1"></i>Alterar cadastro vinculado</button><button class="btn btn-outline btn-sm" style="width:100%;margin-top:8px" onclick="waConsultarAcervo('${escJs(String(cli.id))}')"><i class="bi bi-shield-fill me-1"></i>Consultar acervo</button><button class="btn btn-outline btn-sm" style="width:100%;margin-top:8px" onclick="waConsultarValidades('${escJs(String(cli.id))}')"><i class="bi bi-calendar-check me-1"></i>Consultar Validades</button><button class="btn btn-outline btn-sm" style="width:100%;margin-top:8px;color:var(--danger);border-color:#fca5a5" onclick="waDesvincular()"><i class="bi bi-link-45deg me-1"></i>Desvincular cadastro</button></div>`
             : clube
-              ? `<div style="margin-bottom:16px"><button class="btn btn-primary btn-sm" style="width:100%;margin-bottom:8px" onclick="document.getElementById('wa-modal-perfil').remove();navigate('clubes/editar',{id:'${escJs(String(clube.id))}'})"><i class="bi bi-building me-1"></i>Abrir clube ${esc(clube.Title)}</button><button class="btn btn-outline btn-sm" style="width:100%" onclick="waAbrirVincular('clube')"><i class="bi bi-pencil me-1"></i>Alterar clube vinculado</button></div>`
+              ? `<div style="margin-bottom:16px"><button class="btn btn-primary btn-sm" style="width:100%;margin-bottom:8px" onclick="document.getElementById('wa-modal-perfil').remove();navigate('clubes/editar',{id:'${escJs(String(clube.id))}'})"><i class="bi bi-building me-1"></i>Abrir clube ${esc(clube.Title)}</button><button class="btn btn-outline btn-sm" style="width:100%" onclick="waAbrirVincular('clube')"><i class="bi bi-pencil me-1"></i>Alterar clube vinculado</button><button class="btn btn-outline btn-sm" style="width:100%;margin-top:8px;color:var(--danger);border-color:#fca5a5" onclick="waDesvincular()"><i class="bi bi-link-45deg me-1"></i>Desvincular cadastro</button></div>`
               : `<div style="font-size:12px;color:#667781;margin-bottom:10px"><i class="bi bi-info-circle me-1"></i>Este número não está vinculado a nenhum cliente ou clube.</div><div style="display:flex;gap:8px;margin-bottom:16px"><button class="btn btn-outline btn-sm" style="flex:1" onclick="waAbrirVincular('cliente')"><i class="bi bi-person-plus me-1"></i>Cliente</button><button class="btn btn-outline btn-sm" style="flex:1" onclick="waAbrirVincular('clube')"><i class="bi bi-building-add me-1"></i>Clube</button></div>`}
           ${!waEhGrupo(chat) ? (() => {
             const rep = waRepresentadosDe(chat);
@@ -20945,14 +20969,15 @@ async function waConfirmarIntermediador(clienteId) {
 
 // ============================================================
 // HABITUALIDADES (atirador desportivo) — importadas do ANEXO E dos clubes
-// Regras (janela móvel de 12 meses): Nível I = 8 treinamentos; Nível II = 12 treinamentos
-// e 4 competições (2 estaduais ou acima); Nível III = 20 treinamentos e 6 competições
-// (2 nacionais ou internacionais). Conta 1 habitualidade por dia em cada grupo de armas.
+// Regras: Nível I = 8 habitualidades; Nível II = 12 e 4 competições (2 estaduais ou acima);
+// Nível III = 20 e 6 competições (2 nacionais ou internacionais). Competição também conta como
+// habitualidade. Conta 1 por dia em cada grupo de armas. Períodos de 12 meses contados a partir de
+// 22/12/2023 — ou da aquisição da arma mais antiga do grupo, se ela for posterior a essa data.
 // ============================================================
 const HAB_METAS = {
-  I:   { treinos: 8,  comps: 0, compsEst: 0, compsNac: 0, texto: '8 treinamentos' },
-  II:  { treinos: 12, comps: 4, compsEst: 2, compsNac: 0, texto: '12 treinamentos e 4 competições (2 estaduais ou acima)' },
-  III: { treinos: 20, comps: 6, compsEst: 0, compsNac: 2, texto: '20 treinamentos e 6 competições (2 nacionais ou internacionais)' },
+  I:   { treinos: 8,  comps: 0, compsEst: 0, compsNac: 0, texto: '8 habitualidades' },
+  II:  { treinos: 12, comps: 4, compsEst: 2, compsNac: 0, texto: '12 habitualidades, sendo 4 competições (2 estaduais ou acima)' },
+  III: { treinos: 20, comps: 6, compsEst: 0, compsNac: 2, texto: '20 habitualidades, sendo 6 competições (2 nacionais ou internacionais)' },
 };
 const HAB_AMBITO_PESO = { treino: 0, clube: 1, estadual: 2, nacional: 3, internacional: 4 };
 
@@ -20977,41 +21002,49 @@ function habGrupoRegistro(r, armasCli) {
   return rg.grupo && tipo ? { grupo: `${tipo}-${rg.grupo.toLowerCase()}`, como: 'documento', arma: arma || null } : { grupo: '', como: '', arma: arma || null };
 }
 
-// Períodos de 12 meses (janela móvel) do mais recente para o mais antigo, até cobrir o registro mais antigo.
-function habPeriodos(hojeIso, maisAntigo, max = 5) {
+const HAB_DATA_INICIO = '2023-12-22';
+function _habIso(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+// Início da contagem de um grupo: 22/12/2023, a não ser que TODAS as armas do grupo tenham
+// sido adquiridas depois — aí vale a aquisição da arma mais antiga do grupo.
+function habInicioGrupo(armasGrupo) {
+  const datas = (armasGrupo || []).map(a => normISO(a.DataAquisicao || ''));
+  if (!datas.length || datas.some(d => !d || d < HAB_DATA_INICIO)) return HAB_DATA_INICIO;
+  return datas.sort()[0];
+}
+// Períodos de 12 meses a partir do início, até o período que contém hoje (fim = início do próximo).
+function habPeriodos(inicio, hojeIso) {
   const out = [];
-  let fim = new Date(hojeIso + 'T00:00:00');
-  for (let i = 0; i < max; i++) {
-    const ini = new Date(fim); ini.setFullYear(ini.getFullYear() - 1); ini.setDate(ini.getDate() + 1);
-    const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    out.push({ ini: iso(ini), fim: iso(fim) });
-    if (!maisAntigo || iso(ini) <= maisAntigo) break;
-    fim = new Date(ini); fim.setDate(fim.getDate() - 1);
+  let ini = new Date((inicio || HAB_DATA_INICIO) + 'T00:00:00');
+  for (let i = 0; i < 30; i++) {
+    const fim = new Date(ini); fim.setFullYear(fim.getFullYear() + 1);
+    out.push({ ini: _habIso(ini), fim: _habIso(fim), atual: _habIso(ini) <= hojeIso && hojeIso < _habIso(fim) });
+    if (_habIso(fim) > hojeIso) break;
+    ini = fim;
   }
   return out;
 }
-// Resumo de um grupo num período: 1 habitualidade por dia (o dia vale como competição se teve competição)
+// Resumo de um grupo num período [ini, fim): 1 habitualidade por dia (treino ou competição).
 function habResumoPeriodo(regs, per) {
+  const dentro = r => r.data && r.data >= per.ini && r.data < per.fim;
   const dias = {};
   regs.forEach(r => {
-    if (!r.data || r.data < per.ini || r.data > per.fim) return;
+    if (!dentro(r)) return;
     const d = dias[r.data] || (dias[r.data] = { comp: false, peso: 0 });
     if (r.tipo === 'competicao') { d.comp = true; d.peso = Math.max(d.peso, HAB_AMBITO_PESO[r.ambito] || 1); }
   });
   const lista = Object.values(dias);
   return {
     dias: lista.length,
-    treinos: lista.filter(d => !d.comp).length,
     comps: lista.filter(d => d.comp).length,
     compsEst: lista.filter(d => d.comp && d.peso >= 2).length,
     compsNac: lista.filter(d => d.comp && d.peso >= 3).length,
-    registros: regs.filter(r => r.data >= per.ini && r.data <= per.fim).length,
+    registros: regs.filter(dentro).length,
   };
 }
 function habCumpre(res, nivel) {
   const m = HAB_METAS[nivel] || HAB_METAS.I;
   const falta = [];
-  if (res.treinos < m.treinos) falta.push(`${m.treinos - res.treinos} treinamento(s)`);
+  if (res.dias < m.treinos) falta.push(`${m.treinos - res.dias} habitualidade(s)`);
   if (res.comps < m.comps) falta.push(`${m.comps - res.comps} competição(ões)`);
   if (m.compsEst && res.compsEst < m.compsEst) falta.push(`${m.compsEst - res.compsEst} competição(ões) estadual(is) ou acima`);
   if (m.compsNac && res.compsNac < m.compsNac) falta.push(`${m.compsNac - res.compsNac} competição(ões) nacional(is)/internacional(is)`);
@@ -21029,53 +21062,50 @@ async function renderPerfilHabitualidades(cliente, armasCli) {
   const mudou = regs.some((r, i) => r.grupo !== (doc.registros[i] || {}).grupo);
   if (mudou && doc.id) { doc.registros = regs.map(({ armaDesc, grupoComo, ...r }) => r); App.graph._writeFile('habitualidades', todos).catch(() => {}); }
   const hoje = hojeISO();
-  const maisAntigo = regs.map(r => r.data).filter(Boolean).sort()[0] || '';
-  const periodos = habPeriodos(hoje, maisAntigo);
   const armasAti = armasCli.filter(a => a.AtividadeCadastrada === 'Atirador');
   const gruposArmas = new Set(armasAti.map(grupoArmaAtirador).filter(Boolean));
-  const gruposRegs = new Set(regs.map(r => r.grupo).filter(Boolean));
   const meta = HAB_METAS[nivel] || HAB_METAS.I;
   const card = (g) => {
     const doGrupo = regs.filter(r => r.grupo === g.key);
-    const nArmas = armasAti.filter(a => grupoArmaAtirador(a) === g.key).length;
-    const linhas = periodos.map((per, i) => {
+    const armasGrupo = armasAti.filter(a => grupoArmaAtirador(a) === g.key);
+    const inicio = habInicioGrupo(armasGrupo);
+    const periodos = habPeriodos(inicio, hoje);
+    const linhas = periodos.map(per => {
       const res = habResumoPeriodo(doGrupo, per);
       const c = habCumpre(res, nivel);
-      return `<tr>
-        <td style="white-space:nowrap">${i === 0 ? '<strong>Últimos 12 meses</strong><br>' : ''}<span style="font-size:12px;color:var(--text-muted)">${fmtDate(per.ini)} a ${fmtDate(per.fim)}</span></td>
+      return `<tr style="${per.atual ? 'background:#f0f9ff' : ''}">
+        <td style="white-space:nowrap">${fmtDate(per.ini)} a ${fmtDate(per.fim)}${per.atual ? ' <span class="badge badge-blue">Período atual</span>' : ''}</td>
         <td style="text-align:center;font-weight:700;font-size:15px">${res.dias}</td>
-        <td style="text-align:center">${res.treinos}</td>
         <td style="text-align:center">${res.comps}${res.comps ? `<div style="font-size:11px;color:var(--text-muted)">${res.compsEst} est.+ · ${res.compsNac} nac.+</div>` : ''}</td>
-        <td>${c.ok ? `<span class="badge badge-green"><i class="bi bi-check-circle-fill"></i> Cumpre o Nível ${esc(nivel)}</span>` : `<span class="badge badge-red" title="${esc(c.falta.join(' · '))}">Faltam ${esc(c.falta.join(' · '))}</span>`}</td>
+        <td>${c.ok ? `<span class="badge badge-green"><i class="bi bi-check-circle-fill"></i> Cumpre o Nível ${esc(nivel)}</span>` : `<span class="badge ${per.atual ? 'badge-orange' : 'badge-red'}" title="${esc(c.falta.join(' · '))}">Faltam ${esc(c.falta.join(' · '))}</span>`}</td>
       </tr>`;
     }).join('');
     return `<div class="card" style="margin-bottom:14px">
       <div class="card-header" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <h3 style="margin:0;font-size:14px"><i class="bi bi-bullseye me-1" style="color:${g.restrito ? '#dc2626' : '#2563eb'}"></i>Atirador — ${esc(g.label)}</h3>
-        <span class="badge" style="background:#e0e7ff;color:#3730a3">${nArmas} arma(s)</span>
+        <span class="badge" style="background:#e0e7ff;color:#3730a3">${armasGrupo.length} arma(s)</span>
+        <span style="font-size:11.5px;color:var(--text-muted)">contagem desde ${fmtDate(inicio)}${inicio > HAB_DATA_INICIO ? ' (aquisição da arma)' : ''}</span>
         <button class="btn btn-outline btn-sm" style="margin-left:auto" onclick="verRegistrosHabitualidade('${g.key}')"><i class="bi bi-list-ul"></i> Ver registros (${doGrupo.length})</button>
       </div>
       <div class="table-wrapper"><table>
-        <thead><tr><th>Período (12 meses)</th><th style="text-align:center">Habitualidades</th><th style="text-align:center">Treinos</th><th style="text-align:center">Competições</th><th>Meta do Nível ${esc(nivel)}</th></tr></thead>
-        <tbody>${doGrupo.length ? linhas : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:14px">Nenhuma habitualidade registrada para este grupo.</td></tr>`}</tbody>
+        <thead><tr><th>Período (12 meses)</th><th style="text-align:center">Habitualidades</th><th style="text-align:center">Competições</th><th>Meta do Nível ${esc(nivel)}</th></tr></thead>
+        <tbody>${linhas}</tbody>
       </table></div>
     </div>`;
   };
-  const grupos = GRUPOS_ARMAS_ATIRADOR.filter(g => gruposArmas.has(g.key) || gruposRegs.has(g.key));
-  const semGrupo = regs.filter(r => !r.grupo);
+  // Só os grupos que existem na aba Armas (acervo de Atirador)
+  const grupos = GRUPOS_ARMAS_ATIRADOR.filter(g => gruposArmas.has(g.key));
   const arquivos = doc.arquivos || [];
   return `
     <div class="card" style="margin-bottom:14px"><div class="card-body" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
       <div style="flex:1;min-width:260px;font-size:13px">
-        <div><strong>Nível ${esc(nivel)}</strong> — exige, em qualquer janela de 12 meses, <strong>${esc(meta.texto)}</strong> com arma de cada grupo do acervo.</div>
-        <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Conta 1 habitualidade por dia em cada grupo (vários registros no mesmo dia e no mesmo grupo valem 1). ${regs.length} registro(s) importado(s)${doc.atualizadoEm ? ` · última importação em ${fmtDate(String(doc.atualizadoEm).slice(0, 10))}${doc.atualizadoPor ? ' por ' + esc(doc.atualizadoPor) : ''}` : ''}.</div>
+        <div><strong>Nível ${esc(nivel)}</strong> — exige, em cada período de 12 meses, <strong>${esc(meta.texto)}</strong> com arma de cada grupo do acervo.</div>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Treinos e competições contam como habitualidade; 1 por dia em cada grupo. Os períodos contam a partir de 22/12/2023 (ou da aquisição da arma mais antiga do grupo, se for depois). ${regs.length} registro(s) importado(s)${doc.atualizadoEm ? ` · última importação em ${fmtDate(String(doc.atualizadoEm).slice(0, 10))}${doc.atualizadoPor ? ' por ' + esc(doc.atualizadoPor) : ''}` : ''}.</div>
         ${arquivos.length ? `<div style="font-size:12px;margin-top:4px">${arquivos.map(a => `<a href="${esc(a.webUrl || '#')}" target="_blank" rel="noopener" style="margin-right:10px"><i class="bi bi-file-earmark-pdf"></i> ${esc(a.nome)}</a>`).join('')}</div>` : ''}
       </div>
       ${CONFIG.waGatewayUrl ? `<button class="btn btn-primary btn-sm" onclick="importarHabitualidades('${escJs(String(cliente.id))}')"><i class="bi bi-cloud-download"></i> Importar Habitualidades</button>` : ''}
     </div></div>
-    ${grupos.length ? grupos.map(card).join('') : `<div class="card"><div class="empty-state" style="padding:24px"><i class="bi bi-bullseye"></i><p>Nenhuma arma no acervo de Atirador e nenhuma habitualidade importada.</p></div></div>`}
-    ${semGrupo.length ? `<div class="card"><div class="card-header" style="display:flex;align-items:center;gap:8px"><h3 style="margin:0;font-size:14px"><i class="bi bi-question-circle me-1" style="color:#6b7280"></i>Registros sem grupo definido</h3><button class="btn btn-outline btn-sm" style="margin-left:auto" onclick="verRegistrosHabitualidade('')"><i class="bi bi-list-ul"></i> Ver registros (${semGrupo.length})</button></div>
-      <div class="card-body" style="font-size:12.5px;color:var(--text-muted)">O SIGMA desses registros não está no acervo do cliente e o documento não deixa claro o tipo de arma. Cadastre a arma (com o N° SIGMA) para que entrem na contagem.</div></div>` : ''}`;
+    ${grupos.length ? grupos.map(card).join('') : `<div class="card"><div class="empty-state" style="padding:24px"><i class="bi bi-bullseye"></i><p>Nenhuma arma (com espécie e grupo do calibre) no acervo de Atirador.</p></div></div>`}`;
 }
 
 function verRegistrosHabitualidade(grupoKey) {
