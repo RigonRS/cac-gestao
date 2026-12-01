@@ -12626,12 +12626,13 @@ function waRenderStatus() {
     el.innerHTML = `<div class="info" style="text-align:center"><div style="font-size:11px;margin-bottom:6px;color:#667781">Escaneie no WhatsApp do número dedicado:</div><img src="${e.qr}" style="width:200px;height:200px" /></div>`;
     return;
   }
+  const btnDiag = `<button class="wa-desconectar" style="color:#475569" title="Quedas, reconexões e mensagens que o sistema não conseguiu ler" onclick="waAbrirDiagnostico()"><i class="bi bi-activity me-1"></i>Diagnóstico</button>`;
   if (e.conectado && !precisaReparear) {
-    el.innerHTML = `<span class="info" style="color:#128c7e;font-weight:600"><i class="bi bi-check-circle-fill me-1"></i>Conectado${e.numero ? (' · ' + esc(waFmtNumero(e.numero, e.numero))) : ''}</span>${isAdminUser() ? `<button class="wa-desconectar" onclick="waConfirmarDesconectar()"><i class="bi bi-power me-1"></i>Desconectar</button>` : ''}`;
+    el.innerHTML = `<span class="info" style="color:#128c7e;font-weight:600"><i class="bi bi-check-circle-fill me-1"></i>Conectado${e.numero ? (' · ' + esc(waFmtNumero(e.numero, e.numero))) : ''}</span>${btnDiag}${isAdminUser() ? `<button class="wa-desconectar" onclick="waConfirmarDesconectar()"><i class="bi bi-power me-1"></i>Desconectar</button>` : ''}`;
     return;
   }
   if (precisaReparear) {
-    el.innerHTML = `<span class="info" style="color:#b91c1c;font-weight:600"><i class="bi bi-exclamation-triangle-fill me-1"></i>Sessão corrompida — reconecte o número (mensagens não estão chegando)</span>${isAdminUser() ? `<button class="wa-desconectar" onclick="waConfirmarDesconectar()"><i class="bi bi-power me-1"></i>Reconectar</button>` : ''}`;
+    el.innerHTML = `<span class="info" style="color:#b91c1c;font-weight:600"><i class="bi bi-exclamation-triangle-fill me-1"></i>Sessão corrompida — reconecte o número (mensagens não estão chegando)</span>${btnDiag}${isAdminUser() ? `<button class="wa-desconectar" onclick="waConfirmarDesconectar()"><i class="bi bi-power me-1"></i>Reconectar</button>` : ''}`;
     return;
   }
   if (e.conectado) {
@@ -12994,6 +12995,7 @@ function waRenderHeader() {
         <div id="wa-header-sub" style="font-size:12px;color:#667781" data-padrao="${esc((cli || chat.name) ? numero : '')}">${esc((cli || chat.name) ? numero : '')}</div>
       </div>
     </div>
+    <button class="btn btn-ghost btn-sm" title="Buscar no celular mensagens que faltam nesta conversa" onclick="waRecuperarMensagens()"><i class="bi bi-cloud-download"></i></button>
     <button class="btn btn-ghost btn-sm" title="Marcar como não lida" onclick="waMarcarNaoLida()"><i class="bi bi-envelope"></i></button>
     ${waEhGrupo(chat) ? '' : `<button class="btn btn-ghost btn-sm" title="Marcar como resolvida (não entra no aviso de conversas sem resposta)" onclick="waResolverConversa()"><i class="bi bi-check2-all" style="color:#16a34a"></i></button>`}
     ${(() => {
@@ -13326,6 +13328,8 @@ function waBolha(m) {
     if (m.body) corpo += `<div style="margin-top:3px">${waFmtTexto(m.body)}</div>`;
   } else if (m.type === 'audio') {
     corpo = m.mediaUrl ? `<audio controls src="${esc(base + m.mediaUrl)}" style="max-width:240px"></audio>` : `<i class="bi bi-mic me-1"></i>áudio`;
+  } else if (m.type === 'indecifravel') {
+    corpo = `<span style="font-style:italic;color:#92400e"><i class="bi bi-exclamation-triangle me-1"></i>Esta mensagem não pôde ser lida pelo sistema (falha de criptografia do WhatsApp). Confira no celular — se o celular reenviar, ela aparece aqui sozinha.</span>`;
   } else if (m.type === 'document') {
     corpo = `<a href="${esc(base + (m.mediaUrl || '#'))}" target="_blank" style="display:flex;align-items:center;gap:6px;color:inherit;text-decoration:none"><i class="bi bi-file-earmark-text" style="font-size:22px"></i><span>${esc(m.mediaName || 'documento')}</span></a>`;
     if (m.body) corpo += `<div style="margin-top:3px">${waFmtTexto(m.body)}</div>`;
@@ -13448,7 +13452,8 @@ function waOnMessage(raw) {
   const abertoJids = window._wa.jidAtivo ? waJidsDoGrupo(window._wa.jidAtivo) : [];
   const noGrupoAberto = abertoJids.includes(m.jid);
   let c = window._wa.chats.find(x => x.jid === m.jid);
-  const resumo = (m.type === 'text' || m.type === 'other') ? m.body : `[${m.type}] ${m.body || m.mediaName || ''}`.trim();
+  const resumo = m.type === 'indecifravel' ? '⚠️ Mensagem não lida pelo sistema — confira no celular'
+    : (m.type === 'text' || m.type === 'other') ? m.body : `[${m.type}] ${m.body || m.mediaName || ''}`.trim();
   if (c) { c.last_message = resumo; c.last_ts = m.ts; if (m.phone && !c.phone) c.phone = m.phone; if (m.name && !c.name) c.name = m.name; if (!m.fromMe && !noGrupoAberto) c.unread = (c.unread || 0) + 1; }
   else { window._wa.chats.push({ jid: m.jid, name: m.name || null, phone: m.phone, last_message: resumo, last_ts: m.ts, unread: (m.fromMe || noGrupoAberto) ? 0 : 1 }); }
   window._wa.chats.sort((a, b) => (b.last_ts || 0) - (a.last_ts || 0));
@@ -13460,6 +13465,7 @@ function waOnMessage(raw) {
     if (existente) {
       // Atualiza os dados reais (id definitivo, mídia, caminho salvo) sem duplicar
       existente.id = m.id || existente.id;
+      if (existente.type === 'indecifravel' && m.type !== 'indecifravel') { existente.type = m.type; existente.body = m.body; }
       if (m.mediaUrl) existente.mediaUrl = m.mediaUrl;
       if (m.mediaName) existente.mediaName = m.mediaName;
       if (m.savedPath) existente.savedPath = m.savedPath;
@@ -13483,6 +13489,64 @@ function waPodeEditar(m) {
 function waMsgPorId(id) { return (window._wa.msgs || []).find(x => x.id === id); }
 
 // Aviso do servidor: mensagem apagada (para todos), editada ou escondida (apagada para mim).
+// ---- Diagnóstico da conexão (diário do servidor) ----
+const WA_DIAG_ROTULO = {
+  'servidor-iniciado':   ['bi-arrow-clockwise', '#475569', 'Servidor do WhatsApp (re)iniciado'],
+  'conectado':           ['bi-check-circle-fill', '#15803d', 'Conectado'],
+  'desconectado':        ['bi-x-circle-fill', '#b91c1c', 'Conexão caiu'],
+  'reinicio-automatico': ['bi-arrow-repeat', '#b45309', 'Reconexão automática (erros de criptografia)'],
+  'precisa-reparear':    ['bi-exclamation-octagon-fill', '#b91c1c', 'Sessão corrompida — precisa reconectar com QR'],
+  'mensagem-ilegivel':   ['bi-exclamation-triangle-fill', '#b45309', 'Mensagem que o sistema não conseguiu ler'],
+  'tipo-nao-suportado':  ['bi-question-circle', '#6b7280', 'Tipo de mensagem que o sistema ainda não mostra'],
+  'midia-nao-baixada':   ['bi-file-earmark-x', '#b45309', 'Arquivo/foto não baixado'],
+  'erro-ao-processar':   ['bi-bug', '#b91c1c', 'Erro ao gravar mensagem'],
+  'erro-nao-tratado':    ['bi-bug-fill', '#b91c1c', 'Erro interno (o servidor continuou funcionando)'],
+  'historico-recebido':  ['bi-cloud-download', '#1d4ed8', 'Mensagens recebidas do celular (histórico)'],
+  'recuperacao-pedida':  ['bi-cloud-arrow-down', '#1d4ed8', 'Pedido ao celular das mensagens que faltam'],
+};
+async function waAbrirDiagnostico() {
+  const ov = _waModalSimples(`<div style="font-weight:600;font-size:16px;margin-bottom:8px"><i class="bi bi-activity me-1"></i>Diagnóstico da conexão</div><div id="wa-diag-corpo" style="font-size:13px;color:#667781">Carregando...</div>`);
+  ov.firstElementChild.style.maxWidth = '640px';
+  const corpo = ov.querySelector('#wa-diag-corpo');
+  let d;
+  try { d = await waApi('/diagnostico'); }
+  catch (e) { corpo.innerHTML = `<span style="color:var(--danger)">Não foi possível ler o diagnóstico: ${esc(e.message || String(e))}. Se o servidor ainda não foi atualizado, rode a atualização na VPS.</span>`; return; }
+  const evs = d.eventos || [];
+  const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
+  const deHoje = evs.filter(e => e.ts >= hoje.getTime());
+  const conta = t => deHoje.filter(e => e.tipo === t).length;
+  const resumo = [
+    ['Quedas hoje', conta('desconectado')],
+    ['Reinícios hoje', conta('servidor-iniciado')],
+    ['Msgs não lidas pelo sistema hoje', conta('mensagem-ilegivel')],
+    ['Erros hoje', conta('erro-ao-processar') + conta('erro-nao-tratado')],
+  ].map(([r, n]) => `<div style="flex:1;min-width:120px;border:1px solid #e5e7eb;border-radius:8px;padding:8px;text-align:center"><div style="font-size:20px;font-weight:700;color:${n ? '#b45309' : '#15803d'}">${n}</div><div style="font-size:11px;color:#667781">${r}</div></div>`).join('');
+  const linhas = evs.slice(0, 150).map(e => {
+    const [ic, cor, rot] = WA_DIAG_ROTULO[e.tipo] || ['bi-dot', '#6b7280', e.tipo];
+    const dt = new Date(e.ts).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    return `<div style="display:flex;gap:8px;padding:6px 0;border-bottom:1px solid #f1f5f9"><i class="bi ${ic}" style="color:${cor};margin-top:2px"></i><div style="flex:1;min-width:0"><div><strong style="color:${cor}">${esc(rot)}</strong> <span style="color:#94a3b8;font-size:11px">${esc(dt)}</span></div>${e.detalhe ? `<div style="font-size:12px;color:#64748b;word-break:break-word">${esc(e.detalhe)}</div>` : ''}</div></div>`;
+  }).join('');
+  corpo.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">${resumo}</div>
+    <div style="max-height:52vh;overflow:auto;color:#1f2937">${linhas || '<div>Nenhum evento registrado ainda.</div>'}</div>
+    <div style="margin-top:10px;text-align:right"><button class="btn btn-outline btn-sm" onclick="document.getElementById('wa-modal-msg').remove()">Fechar</button></div>`;
+}
+
+// Pede ao celular as mensagens que faltam na conversa aberta (chegam alguns segundos depois)
+async function waRecuperarMensagens() {
+  const jid = window._wa.jidAtivo; if (!jid) return;
+  const jids = waJidsDoGrupo(jid);
+  try {
+    const r = await waApi('/recuperar', { method: 'POST', body: JSON.stringify({ jids }) });
+    if (!r || !r.ok) {
+      const erro = ((r && r.resultados) || []).map(x => x.erro).filter(Boolean)[0] || 'não foi possível pedir as mensagens';
+      toast('Buscar mensagens: ' + erro, 'error');
+      return;
+    }
+    toast('Pedido enviado ao celular. As mensagens que faltam aparecem em alguns segundos (o celular precisa estar com internet).', 'success');
+    setTimeout(() => { if (window._wa.jidAtivo === jid) waAbrir(jid); }, 12000);
+  } catch (e) { toast('Buscar mensagens: ' + (e.message || e), 'error'); }
+}
+
 function waOnMessageUpdate(d) {
   if (!d || !d.id) return;
   if (d.hidden) { (window._wa.ocultas || (window._wa.ocultas = new Set())).add(d.id); waRenderThread(); return; }
