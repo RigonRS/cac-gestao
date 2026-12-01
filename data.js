@@ -148,7 +148,7 @@ const CHECKLIST_TRANSFERENCIA_SINARM_SINARM = [
 ];
 
 const CHECKLISTS = {
-  'Aquisição de Arma SIGMA':                  CHECKLIST_AQUISICAO,
+  'Aquisição de Arma SIGMA':                  CHECKLIST_AQUISICAO.map(n => n === 'DSA' ? 'Declaração de Segurança do Acervo' : n),
   'Aquisição de Arma PF':                     CHECKLIST_AQUISICAO,
   'Atualização de Documento de Identificação': [],
   'Concessão/Renovação de CR':                CHECKLIST_CR_INCLUSAO_RENOVCRAF,

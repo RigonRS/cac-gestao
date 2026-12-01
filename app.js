@@ -668,7 +668,8 @@ async function renderDashboard() {
   vencimentos.sort((a, b) => a.dias - b.dias);
 
   const v60 = [];
-  documentos.forEach(d => { if (semAnaliseVenc.has(String(d.ClienteId))) return; if (d.Desconsiderada === 'sim') return; if (d.DataValidade) { const iso = normISO(d.DataValidade); const dias = iso ? daysBetween(iso) : null; if (dias !== null && dias >= 0 && dias <= 60) v60.push({ tipo: d.TipoDocumento, cliente: d.ClienteNome, data: iso, dias, clienteId: d.ClienteId }); } });
+  const crafRenovDash = crafsEmRenovacao(processos, documentos);   // CRAF com renovação protocolada ("Em renovação")
+  documentos.forEach(d => { if (semAnaliseVenc.has(String(d.ClienteId))) return; if (d.Desconsiderada === 'sim') return; if (d.TipoDocumento === 'CRAF' && crafRenovDash[String(d.id)]) return; if (d.DataValidade) { const iso = normISO(d.DataValidade); const dias = iso ? daysBetween(iso) : null; if (dias !== null && dias >= 0 && dias <= 60) v60.push({ tipo: d.TipoDocumento, cliente: d.ClienteNome, data: iso, dias, clienteId: d.ClienteId }); } });
   clientes.forEach(c => { if (naoAnalisaVencimentos(c)) return; if (c.DataValidadeCR) { const iso = normISO(c.DataValidadeCR); const dias = iso ? daysBetween(iso) : null; if (dias !== null && dias >= 0 && dias <= 60) v60.push({ tipo: 'CR', cliente: c.Title, data: iso, dias, clienteId: c.id }); } });
   v60.sort((a, b) => a.dias - b.dias);
   const idsVIP = new Set(clientes.filter(clienteVIP).map(c => String(c.id)));
@@ -2291,6 +2292,7 @@ async function renderClientePerfil(id, tab = 'dados') {
     { key:'dados',      label:'Dados Pessoais',               icon:'bi-person-vcard' },
     { key:'armas',      label:`Armas (${armas.length})`,       icon:'bi-shield-fill' },
     ...(isCacador ? [{ key:'ibama', label:'IBAMA', icon:'bi-tree-fill' }] : []),
+    ...((cliente.Categoria || '').includes('Atirador') ? [{ key:'habitualidades', label:'Habitualidades', icon:'bi-bullseye' }] : []),
     { key:'documentos',  label:`Documentos (${documentos.length})`, icon:'bi-file-earmark-text' },
     { key:'emissao',     label:'Emissão Docs',                      icon:'bi-file-earmark-medical' },
     { key:'processos',   label:`Processos (${processos.length})`,   icon:'bi-folder2-open' },
@@ -2304,6 +2306,7 @@ async function renderClientePerfil(id, tab = 'dados') {
   if (tab === 'dados')           tabContent = renderPerfilDados(cliente);
   else if (tab === 'armas')      tabContent = renderPerfilArmas(armas, id, cliente);
   else if (tab === 'ibama')      tabContent = renderPerfilIBAMA(cliente);
+  else if (tab === 'habitualidades') tabContent = await renderPerfilHabitualidades(cliente, armas);
   else if (tab === 'documentos') tabContent = renderPerfilDocumentos(documentos, id, cliente, processos, armas);
   else if (tab === 'emissao')    tabContent = renderPerfilEmissaoDocs(cliente, id);
   else if (tab === 'processos')  tabContent = renderPerfilProcessos(processos, id);
@@ -2319,12 +2322,21 @@ async function renderClientePerfil(id, tab = 'dados') {
     <div class="profile-header">
       <div class="profile-avatar" id="perfil-avatar-${esc(String(id))}">${getInitials(cliente.Title)}</div>
       <div class="profile-info">
-        <h2><span class="${clienteVIP(cliente) ? 'nome-vip' : ''}">${esc(cliente.Title)}</span>${clienteVIP(cliente) ? ' <span class="badge badge-vip" style="vertical-align:middle"><i class="bi bi-award-fill"></i> VIP</span>' : ''}${inativo ? ' <span class="badge badge-red" style="vertical-align:middle">Inativo</span>' : ''}</h2>
+        <h2><span class="${clienteVIP(cliente) ? 'nome-vip' : ''}">${esc(cliente.Title)}</span>${cliente.PossuiIntermediador === 'sim' && cliente.IntermediadorNome ? ` <span style="font-size:14px;font-weight:500;color:var(--text-muted)" title="Intermediador: quem fala pelo cliente">(${esc(cliente.IntermediadorNome)})</span>` : ''}${clienteVIP(cliente) ? ' <span class="badge badge-vip" style="vertical-align:middle"><i class="bi bi-award-fill"></i> VIP</span>' : ''}${inativo ? ' <span class="badge badge-red" style="vertical-align:middle">Inativo</span>' : ''}</h2>
         <p>CPF: ${esc(cliente.CPF || '—')} &nbsp;·&nbsp; CR: ${esc(cliente.NumeroCR || '—')} &nbsp;·&nbsp; ${cats || '<span class="badge badge-gray">Sem categoria</span>'}</p>
         <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);cursor:pointer;margin-top:2px">
           <input type="checkbox" ${cliente.NaoAnalisarVencimentos === 'sim' ? 'checked' : ''} onchange="toggleNaoAnalisarVencimentos('${id}',this.checked)" />
           Não analisar vencimentos de Docs
         </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);cursor:pointer;margin:2px 0 0 12px">
+          <input type="checkbox" id="chk-intermediador" ${cliente.PossuiIntermediador === 'sim' ? 'checked' : ''} onchange="toggleIntermediador('${id}',this.checked)" />
+          Possui intermediador
+        </label>
+        <div id="perfil-intermediador" style="display:${cliente.PossuiIntermediador === 'sim' ? 'flex' : 'none'};gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px">
+          <input id="int-nome" placeholder="Nome de quem fala pelo cliente" value="${esc(cliente.IntermediadorNome || '')}" style="width:220px;font-size:12px;padding:4px 8px" />
+          <input id="int-cel" placeholder="WhatsApp do intermediador" value="${esc(cliente.IntermediadorCelular || '')}" oninput="this.value=fmtCelular(this.value)" maxlength="15" style="width:160px;font-size:12px;padding:4px 8px" />
+          <button class="btn btn-primary btn-sm" onclick="salvarIntermediador('${id}')"><i class="bi bi-check-lg"></i> Salvar</button>
+        </div>
       </div>
       <div class="btn-group" style="margin-left:auto;flex-wrap:wrap">
         <button class="btn btn-outline btn-sm" onclick="imprimirDadosCliente('${id}')"><i class="bi bi-printer"></i> Imprimir Dados</button>
@@ -6127,27 +6139,34 @@ function _dadosComprador(c, dados, usaComp, usarEnd2) {
 
 // Pergunta qual endereço do cliente usar (quando houver 2 cadastrados).
 // Resolve com false (1° endereço), true (2° endereço) ou undefined (cancelado).
-function escolherEnderecoClientePromise(c) {
+// extra (opcional): { titulo, resumo } — 3ª opção (ex.: endereço informado no processo); devolve 'proc'
+function escolherEnderecoClientePromise(c, extra) {
   return new Promise(resolve => {
-    if (!c || !_temSegundoEndereco(c)) { resolve(false); return; }
+    const tem2 = _temSegundoEndereco(c);
+    if (!c || (!tem2 && !extra)) { resolve(false); return; }
     const modal = document.createElement('div');
     modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10001;display:flex;align-items:center;justify-content:center;padding:16px';
     modal.innerHTML = `
       <div style="background:#fff;border-radius:10px;padding:22px;max-width:460px;width:100%;box-shadow:0 8px 32px rgba(0,0,0,.2)">
         <h3 style="margin:0 0 8px;font-size:16px"><i class="bi bi-geo-alt me-2" style="color:var(--accent)"></i>Qual endereço utilizar?</h3>
-        <p style="font-size:13px;color:var(--text-muted);margin:0 0 16px">O cliente possui 2 endereços cadastrados. Escolha qual usar para gerar este documento.</p>
+        <p style="font-size:13px;color:var(--text-muted);margin:0 0 16px">Escolha qual endereço usar para gerar este documento.</p>
         <button class="btn btn-outline" style="width:100%;text-align:left;margin-bottom:8px;display:block;padding:10px 12px" data-end="1">
-          <strong>1° Endereço</strong><br><span style="font-size:12px;color:var(--text-muted)">${esc(_enderecoResumoCliente(c, false))}</span>
+          <strong>1° Endereço${tem2 ? '' : ' (cadastro)'}</strong><br><span style="font-size:12px;color:var(--text-muted)">${esc(_enderecoResumoCliente(c, false))}</span>
         </button>
-        <button class="btn btn-outline" style="width:100%;text-align:left;margin-bottom:12px;display:block;padding:10px 12px" data-end="2">
+        ${tem2 ? `<button class="btn btn-outline" style="width:100%;text-align:left;margin-bottom:8px;display:block;padding:10px 12px" data-end="2">
           <strong>2° Endereço</strong><br><span style="font-size:12px;color:var(--text-muted)">${esc(_enderecoResumoCliente(c, true))}</span>
-        </button>
+        </button>` : ''}
+        ${extra ? `<button class="btn btn-outline" style="width:100%;text-align:left;margin-bottom:8px;display:block;padding:10px 12px;border-color:var(--accent)" data-end="proc">
+          <strong>${esc(extra.titulo || 'Endereço do processo')}</strong><br><span style="font-size:12px;color:var(--text-muted)">${esc(extra.resumo || '')}</span>
+        </button>` : ''}
+        <div style="height:4px"></div>
         <div style="text-align:right"><button class="btn btn-outline btn-sm" data-cancel="1">Cancelar</button></div>
       </div>`;
     document.body.appendChild(modal);
     const done = (v) => { modal.remove(); resolve(v); };
     modal.querySelector('[data-end="1"]').onclick = () => done(false);
-    modal.querySelector('[data-end="2"]').onclick = () => done(true);
+    if (modal.querySelector('[data-end="2"]')) modal.querySelector('[data-end="2"]').onclick = () => done(true);
+    if (modal.querySelector('[data-end="proc"]')) modal.querySelector('[data-end="proc"]').onclick = () => done('proc');
     modal.querySelector('[data-cancel="1"]').onclick = () => done(undefined);
     modal.addEventListener('click', e => { if (e.target === modal) done(undefined); });
   });
@@ -6192,10 +6211,16 @@ async function gerarDSA(usarComprador) {
   const eTransf  = TIPOS_TRANSFERENCIA.includes(p.TipoProcesso);
   const usaComp  = usarComprador && eTransf && dados.clienteVende === 'sim';
   const c = window._clienteDetalhe || {};
+  // Alteração de Endereço: o endereço informado no processo vira a 3ª opção
+  const endProc = (!usaComp && p.TipoProcesso === 'Alteração de Endereço' && (dados.endLogradouro || dados.endCidade)) ? {
+    end: dados.endLogradouro || '', num: dados.endNumero || '', compl: dados.endComplemento || '', bairro: dados.endBairro || '',
+    cidade: dados.endCidade || '', uf: (dados.endUF || '').toUpperCase(), cep: dados.endCEP || '',
+  } : null;
   const gerar = (usarEnd2) => {
     showLoading();
     try {
-      const d = _dadosComprador(c, dados, usaComp, usarEnd2);
+      let d = _dadosComprador(c, dados, usaComp, usarEnd2 === true);
+      if (usarEnd2 === 'proc' && endProc) d = { ...d, ...endProc };
       const categorias = usaComp
         ? [dados.habCacador, dados.habAtirador, dados.habColecionador].filter(Boolean).join(', ') || 'CAC'
         : (c.Categoria || 'CAC').split(',').map(s => s.trim()).join(', ');
@@ -6215,8 +6240,11 @@ async function gerarDSA(usarComprador) {
       imprimirDocumento(html, 'DSA — Declaração de Segurança do Acervo');
     } catch(e) { toast(e.message, 'error'); } finally { hideLoading(); }
   };
-  if (!usaComp && _temSegundoEndereco(c)) comEscolhaEnderecoCliente(c, gerar);
-  else gerar(false);
+  if (!usaComp && (endProc || _temSegundoEndereco(c))) {
+    const resumo = endProc ? [endProc.end, endProc.num, endProc.bairro, endProc.cidade, endProc.uf, endProc.cep].filter(Boolean).join(', ') : '';
+    escolherEnderecoClientePromise(c, endProc ? { titulo: `Endereço do processo (${dados.enderecoAlteracao || 'novo endereço'})`, resumo } : null)
+      .then(v => { if (v !== undefined) gerar(v); });
+  } else gerar(false);
 }
 
 async function gerarProcuracao() {
@@ -7221,12 +7249,12 @@ async function renderProcessoDetalhe(id) {
               const temFiliacao    = _nomeLower.includes('filiação') || _nomeLower.includes('filiacao');
               const temHabitualidade = _nomeLower.includes('habitualidade');
               const temDeclResidencia = item.nome === 'Declaração de Residência' && processo.TipoProcesso === 'Alteração de Endereço';
-              const temDSAEndProc  = item.nome === 'Declaração de Segurança do Acervo' && processo.TipoProcesso === 'Alteração de Endereço';
+
               const temCTF         = item.nome.includes('CTF');
               const temGRU88       = item.nome.includes('GRU R$88') && !['Transferência de Arma SINARM x SINARM','Transferência de Arma SIGMA x SINARM'].includes(processo.TipoProcesso);
               const temGRU50       = item.nome.includes('GRU R$50');
               const temAnexoC      = item.nome === 'Anexo C';
-              const temDSA         = item.nome === 'DSA';
+              const temDSA         = item.nome === 'DSA' || item.nome === 'Declaração de Segurança do Acervo';
               const temDSA1End     = item.nome.includes('DSA 1°');
               const temProcuracao  = item.nome === 'Procuração';
               const temTermoTransferencia = item.nome === 'Termo de Transferência';
@@ -7242,7 +7270,7 @@ async function renderProcessoDetalhe(id) {
                   ${certCfg      ? `<button onclick="abrirCertidao('${certCfg.keyword}')" ${btnStyle} title="Abrir site e copiar dados"><i class="bi bi-box-arrow-up-right"></i> Emitir</button>` : ''}
                   ${temReqSINARM ? `<button onclick="window.open('https://servicos.dpf.gov.br/sinarm-internet/faces/publico/incluirReqRegistroArmaFogo/consultarRequerimentoRegistro.seam','_blank')" ${btnStyle} title="Abrir site do SINARM"><i class="bi bi-box-arrow-up-right"></i> Acessar</button>` : ''}
                   ${temDeclResidencia ? `<button onclick="abrirDeclaracaoResidenciaProcesso('${id}')" ${btnStyle} title="Emitir Declaração de Residência com o endereço do processo"><i class="bi bi-file-earmark-text"></i> Emitir Declaração</button>` : ''}
-                  ${temDSAEndProc ? `<button onclick="gerarDSAEnderecoProcesso('${id}')" ${btnStyle} title="Emitir a DSA com o endereço informado no processo (não o do cadastro)"><i class="bi bi-file-earmark-text"></i> Emitir DSA</button>` : ''}
+
                   ${temFiliacao  ? `<button onclick="solicitarDeclaracao('filiacao')" ${btnStyle} title="Solicitar via WhatsApp do Clube"><i class="bi bi-whatsapp"></i> Solicitar</button>` : ''}
                   ${temHabitualidade ? `<button onclick="solicitarDeclaracao('habitualidade')" ${btnStyle} title="Solicitar via WhatsApp do Clube"><i class="bi bi-whatsapp"></i> Solicitar</button>` : ''}
                   ${temCTF       ? `<button onclick="window.open('https://servicos.ibama.gov.br/ctf/sistema.php','_blank')" ${btnStyle} title="Abrir site do IBAMA"><i class="bi bi-box-arrow-up-right"></i> Abrir site</button>` : ''}
@@ -8753,6 +8781,8 @@ async function _confirmarRenovarSIMAF(clienteId, simafIndex, novaData, tipoRenov
     const simafList = JSON.parse(cliente.SIMAFs || '[]');
     if (!simafList[simafIndex]) { toast('SIMAF não encontrado.', 'error'); return; }
     simafList[simafIndex].DataValidade = novaData;
+    // renovou: volta a entrar no controle de validades
+    if (simafList[simafIndex].Desconsiderada === 'sim') { simafList[simafIndex].Desconsiderada = ''; simafList[simafIndex].DataDesconsiderada = null; }
     const histSimaf = JSON.parse(cliente.HistoricoRenovacoesSIMAF || '[]');
     histSimaf.push({ data: hojeISO(), usuario: getCurrentUserName(), tipo: tipoRenov, propriedade: simafList[simafIndex].NomePropriedade || '' });
     await App.graph.updateItem(CONFIG.listas.clientes, clienteId, {
@@ -13103,6 +13133,14 @@ async function waAbrirPerfil() {
             : clube
               ? `<div style="margin-bottom:16px"><button class="btn btn-primary btn-sm" style="width:100%;margin-bottom:8px" onclick="document.getElementById('wa-modal-perfil').remove();navigate('clubes/editar',{id:'${escJs(String(clube.id))}'})"><i class="bi bi-building me-1"></i>Abrir clube ${esc(clube.Title)}</button><button class="btn btn-outline btn-sm" style="width:100%" onclick="waAbrirVincular('clube')"><i class="bi bi-pencil me-1"></i>Alterar clube vinculado</button></div>`
               : `<div style="font-size:12px;color:#667781;margin-bottom:10px"><i class="bi bi-info-circle me-1"></i>Este número não está vinculado a nenhum cliente ou clube.</div><div style="display:flex;gap:8px;margin-bottom:16px"><button class="btn btn-outline btn-sm" style="flex:1" onclick="waAbrirVincular('cliente')"><i class="bi bi-person-plus me-1"></i>Cliente</button><button class="btn btn-outline btn-sm" style="flex:1" onclick="waAbrirVincular('clube')"><i class="bi bi-building-add me-1"></i>Clube</button></div>`}
+          ${!waEhGrupo(chat) ? (() => {
+            const rep = waRepresentadosDe(chat);
+            return `<div style="background:${rep.length ? '#fff7ed' : '#f8fafc'};border:1px solid ${rep.length ? '#fed7aa' : 'var(--border)'};border-radius:8px;padding:8px 12px;margin-bottom:14px;font-size:13px">
+              ${rep.length ? `<div style="margin-bottom:6px"><i class="bi bi-person-video2 me-1" style="color:#c2410c"></i><strong>Intermediador</strong> de: ${rep.map(r => `<a href="javascript:void 0" onclick="document.getElementById('wa-modal-perfil').remove();navigate('clientes/perfil',{id:'${escJs(String(r.id))}'})">${esc(r.Title)}</a>`).join(', ')}</div>
+                <div style="font-size:11.5px;color:#9a3412;margin-bottom:6px">Arquivos que este contato mandar vão para "Recebidos Whatsapp/Enviado por Intermediador" de ${rep.length > 1 ? 'cada cliente' : 'cliente'}.</div>` : ''}
+              <button class="btn btn-outline btn-sm" style="width:100%" onclick="waVincularIntermediador()"><i class="bi bi-person-video2 me-1"></i>${rep.length ? 'Vincular como intermediador de outro cliente' : 'Vincular como intermediador de um cliente'}</button>
+            </div>`;
+          })() : ''}
           <div style="font-weight:600;font-size:13px;margin-bottom:8px;color:#111"><i class="bi bi-folder2-open me-1"></i>Processos em aberto</div>
           <div id="wa-perfil-processos" style="margin-bottom:18px;font-size:13px;color:#667781">${cli ? 'Carregando...' : 'Sem cliente vinculado.'}</div>
           ${cli ? `
@@ -13257,7 +13295,7 @@ function waBolha(m) {
   const base = CONFIG.waGatewayUrl;
   let corpo = '';
   if (m.type === 'image' || m.type === 'sticker') {
-    corpo = m.mediaUrl ? `<img class="midia" src="${esc(base + m.mediaUrl)}" onclick="window.open('${escJs(base + m.mediaUrl)}','_blank')" />` : `<i class="bi bi-image me-1"></i>${esc(m.mediaName || 'imagem')}`;
+    corpo = m.mediaUrl ? `<img class="midia" src="${esc(base + m.mediaUrl)}" onclick="waVerImagem('${escJs(base + m.mediaUrl)}','${escJs(m.mediaName || '')}')" style="cursor:zoom-in" />` : `<i class="bi bi-image me-1"></i>${esc(m.mediaName || 'imagem')}`;
     if (m.body) corpo += `<div style="margin-top:3px">${waFmtTexto(m.body)}</div>`;
   } else if (m.type === 'video') {
     corpo = m.mediaUrl ? `<video class="midia" controls src="${esc(base + m.mediaUrl)}"></video>` : `<i class="bi bi-camera-video me-1"></i>${esc(m.mediaName || 'vídeo')}`;
@@ -15487,6 +15525,9 @@ async function salvarEdicaoSIMAF(e, clienteId, index) {
       CidadeSimaf:          fd.get('CidadeSimaf') || '',
       UFSimaf:              (fd.get('UFSimaf') || '').toUpperCase(),
       LinkArquivo:          (fd.get('LinkArquivo') || '').trim(),
+      // editou: volta a entrar no controle de validades
+      Desconsiderada:       '',
+      DataDesconsiderada:   null,
     };
     await App.graph.updateItem(CONFIG.listas.clientes, clienteId, { SIMAFs: JSON.stringify(simafList) });
     await registrarHistCliente(clienteId, 'SIMAF editado', simafList[index].NomePropriedade || '', _diffCliente(simafAntes, {
@@ -20169,7 +20210,9 @@ async function _impGravar() {
             ? _impSerie(s.CARPropriedade) === _impSerie(L.alvo.car)
             : _armaUp(s.NomePropriedade) === _armaUp(L.alvo.nome));
           if (i < 0) continue;
+          const renovou = L.depois.DataValidade && L.depois.DataValidade !== lista[i].DataValidade;
           lista[i] = { ...lista[i], ...L.depois };
+          if (renovou && lista[i].Desconsiderada === 'sim') { lista[i].Desconsiderada = ''; lista[i].DataDesconsiderada = null; }
         } else {
           lista.push({ ...L.depois });
         }
@@ -20699,16 +20742,15 @@ function marcarNomesVIP(raiz) {
 }
 (function iniciarObservadorVIP() {
   if (typeof MutationObserver === 'undefined' || window._vipObserver) return;
-  let pendentes = [], agendado = false;
+  // Marca na mesma hora em que o conteúdo entra na tela (o observador roda antes do navegador
+  // desenhar): sem isso o nome aparecia normal por um instante e depois dourado — "piscando"
+  // nas telas que se redesenham sozinhas (lista do WhatsApp, atualização automática).
   window._vipObserver = new MutationObserver(muts => {
     if (!window._vipNomes.size) return;
     muts.forEach(m => m.addedNodes.forEach(n => {
-      if (n.nodeType === 1) pendentes.push(n);
-      else if (n.nodeType === 3 && n.parentElement) pendentes.push(n.parentElement);
+      const el = n.nodeType === 1 ? n : (n.nodeType === 3 ? n.parentElement : null);
+      if (el && el.isConnected && !(el.classList && el.classList.contains('vip-medalha'))) marcarNomesVIP(el);
     }));
-    if (agendado) return;
-    agendado = true;
-    setTimeout(() => { agendado = false; const lote = pendentes; pendentes = []; lote.forEach(el => { if (el.isConnected) marcarNomesVIP(el); }); }, 60);
   });
   const ligar = () => window._vipObserver.observe(document.body, { childList: true, subtree: true });
   if (document.body) ligar(); else document.addEventListener('DOMContentLoaded', ligar);
@@ -20790,6 +20832,357 @@ async function concluirAvisoFuturo(orcId) {
     await App.graph._writeFile('orcamentos', lista);
     if (o.clienteId) registrarHistCliente(o.clienteId, `Orçamento ${o.numero || ''} — cliente avisado (Aviso Futuro)`.replace('  ', ' '), '');
     toast('Aviso concluído.', 'success');
+    renderPage();
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
+}
+
+
+// ============================================================
+// WHATSAPP — foto em tela cheia dentro da conversa (não abre outra guia)
+// ============================================================
+function waVerImagem(url, nome) {
+  document.getElementById('wa-img-pop')?.remove();
+  const area = document.querySelector('.wa-main');
+  const ov = document.createElement('div');
+  ov.id = 'wa-img-pop';
+  ov.style.cssText = (area ? 'position:absolute;' : 'position:fixed;') + 'inset:0;z-index:60;background:rgba(11,20,26,.94);display:flex;flex-direction:column';
+  ov.innerHTML = `<div style="display:flex;align-items:center;gap:8px;padding:10px 14px;color:#e9edef">
+      <span style="flex:1;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(nome || 'Imagem')}</span>
+      <a href="${esc(url)}" target="_blank" rel="noopener" download title="Baixar / abrir o arquivo" style="color:#e9edef;font-size:18px"><i class="bi bi-download"></i></a>
+      <button title="Fechar (Esc)" style="background:none;border:none;color:#e9edef;font-size:26px;cursor:pointer;line-height:1">×</button>
+    </div>
+    <div style="flex:1;display:flex;align-items:center;justify-content:center;padding:0 16px 16px;min-height:0">
+      <img src="${esc(url)}" alt="" style="max-width:100%;max-height:100%;object-fit:contain;border-radius:4px;box-shadow:0 8px 30px rgba(0,0,0,.5)" />
+    </div>`;
+  const fechar = () => { ov.remove(); document.removeEventListener('keydown', tecla); };
+  const tecla = (e) => { if (e.key === 'Escape') fechar(); };
+  ov.querySelector('button').onclick = fechar;
+  ov.addEventListener('click', e => { if (e.target === ov || e.target === ov.children[1]) fechar(); });
+  document.addEventListener('keydown', tecla);
+  (area || document.body).appendChild(ov);
+}
+
+// ============================================================
+// INTERMEDIADOR — quem fala pelo cliente no WhatsApp (pode ser outro cliente)
+// ============================================================
+function toggleIntermediador(clienteId, ligado) {
+  const box = document.getElementById('perfil-intermediador');
+  if (ligado) { if (box) box.style.display = 'flex'; document.getElementById('int-nome')?.focus(); return; }
+  if (box) box.style.display = 'none';
+  if (!confirm('Tirar o intermediador deste cliente?')) { const ch = document.getElementById('chk-intermediador'); if (ch) ch.checked = true; if (box) box.style.display = 'flex'; return; }
+  _gravarIntermediador(clienteId, { PossuiIntermediador: null, IntermediadorNome: null, IntermediadorCelular: null, IntermediadorClienteId: null }, 'Intermediador removido');
+}
+function salvarIntermediador(clienteId) {
+  const nome = (document.getElementById('int-nome')?.value || '').trim();
+  const cel = (document.getElementById('int-cel')?.value || '').trim();
+  if (!nome || cel.replace(/\D/g, '').length < 10) { toast('Informe o nome e o WhatsApp (com DDD) do intermediador.', 'warning'); return; }
+  _gravarIntermediador(clienteId, { PossuiIntermediador: 'sim', IntermediadorNome: toTitleCase(nome), IntermediadorCelular: fmtCelular(cel) }, 'Intermediador definido', `${toTitleCase(nome)} · ${fmtCelular(cel)}`);
+}
+async function _gravarIntermediador(clienteId, campos, hist, detalhe, recarregar = true) {
+  showLoading();
+  try {
+    await App.graph.updateItem(CONFIG.listas.clientes, clienteId, campos);
+    await registrarHistCliente(clienteId, hist, detalhe || '');
+    App.invalidateCache('clientes');
+    if (window._wa && window._wa.clientes) {
+      const c = window._wa.clientes.find(x => String(x.id) === String(clienteId));
+      if (c) Object.assign(c, campos);
+    }
+    toast(hist + '.', 'success');
+    if (recarregar) renderPage();
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
+}
+// Clientes que têm este contato do WhatsApp como intermediador
+function waRepresentadosDe(chat) {
+  const k = waChaveDeChat(chat);
+  if (!k) return [];
+  return (window._wa.clientes || []).filter(c => c.PossuiIntermediador === 'sim' && waChaveTel(c.IntermediadorCelular) === k);
+}
+function waVincularIntermediador() {
+  const jid = window._wa.jidAtivo; if (!jid) return;
+  document.getElementById('wa-modal-intermediador')?.remove();
+  const m = document.createElement('div');
+  m.id = 'wa-modal-intermediador';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:10001;display:flex;align-items:center;justify-content:center;padding:16px';
+  m.onclick = (e) => { if (e.target === m) m.remove(); };
+  m.innerHTML = `<div style="background:#fff;border-radius:12px;max-width:440px;width:100%;max-height:80vh;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.25)">
+    <div style="padding:16px 18px 8px">
+      <h3 style="margin:0 0 4px;font-size:15px"><i class="bi bi-person-video2 me-2"></i>Vincular como intermediador</h3>
+      <p style="margin:0 0 10px;font-size:12.5px;color:var(--text-muted)">Escolha o cliente por quem este contato fala. Os arquivos que ele mandar vão para a pasta do cliente, em "Recebidos Whatsapp/Enviado por Intermediador".</p>
+      <input id="wa-int-busca" placeholder="Buscar cliente..." oninput="waRenderIntermediadorLista()" style="width:100%;box-sizing:border-box" />
+    </div>
+    <div id="wa-int-lista" style="overflow-y:auto;flex:1;padding:0 8px 12px"></div>
+  </div>`;
+  document.body.appendChild(m);
+  waRenderIntermediadorLista();
+  document.getElementById('wa-int-busca').focus();
+}
+function waRenderIntermediadorLista() {
+  const box = document.getElementById('wa-int-lista'); if (!box) return;
+  const termo = _vipNorm(document.getElementById('wa-int-busca')?.value || '');
+  const chat = window._wa.chats.find(x => x.jid === window._wa.jidAtivo) || { jid: window._wa.jidAtivo };
+  const proprio = waClienteDe(chat);
+  const lista = (window._wa.clientes || []).filter(c => !isClienteInativo(c) && (!proprio || String(c.id) !== String(proprio.id)) && (!termo || _vipNorm(c.Title).includes(termo)))
+    .sort((a, b) => String(a.Title || '').localeCompare(String(b.Title || ''), 'pt-BR')).slice(0, 60);
+  box.innerHTML = lista.length ? lista.map(c => `<div class="wa-item" style="padding:8px 10px;cursor:pointer;border-radius:8px" onclick="waConfirmarIntermediador('${escJs(String(c.id))}')">
+      <div style="flex:1;min-width:0"><div class="nome">${esc(c.Title)}</div>${c.PossuiIntermediador === 'sim' ? `<div style="font-size:11px;color:#b45309">já tem intermediador: ${esc(c.IntermediadorNome || '')}</div>` : ''}</div></div>`).join('')
+    : '<div style="padding:12px;font-size:13px;color:var(--text-muted)">Nenhum cliente encontrado.</div>';
+}
+async function waConfirmarIntermediador(clienteId) {
+  const chat = window._wa.chats.find(x => x.jid === window._wa.jidAtivo) || { jid: window._wa.jidAtivo };
+  const cliRep = (window._wa.clientes || []).find(c => String(c.id) === String(clienteId));
+  if (!cliRep) return;
+  const proprio = waClienteDe(chat);                       // o intermediador também pode ser cliente
+  const nome = proprio ? proprio.Title : waNomeChat(chat);
+  const digitos = String(chat.phone || String(chat.jid || '').split('@')[0]).replace(/\D/g, '');
+  const cel = fmtCelular(digitos.startsWith('55') && digitos.length >= 12 ? digitos.slice(2) : digitos);
+  if (cliRep.PossuiIntermediador === 'sim' && cliRep.IntermediadorNome && !confirm(`${cliRep.Title} já tem o intermediador ${cliRep.IntermediadorNome}. Trocar por ${nome}?`)) return;
+  document.getElementById('wa-modal-intermediador')?.remove();
+  await _gravarIntermediador(clienteId, { PossuiIntermediador: 'sim', IntermediadorNome: nome, IntermediadorCelular: cel, IntermediadorClienteId: proprio ? String(proprio.id) : null },
+    'Intermediador definido pelo WhatsApp', `${nome} · ${cel}`, false);
+  waAbrirPerfil();
+}
+
+// ============================================================
+// HABITUALIDADES (atirador desportivo) — importadas do ANEXO E dos clubes
+// Regras (janela móvel de 12 meses): Nível I = 8 treinamentos; Nível II = 12 treinamentos
+// e 4 competições (2 estaduais ou acima); Nível III = 20 treinamentos e 6 competições
+// (2 nacionais ou internacionais). Conta 1 habitualidade por dia em cada grupo de armas.
+// ============================================================
+const HAB_METAS = {
+  I:   { treinos: 8,  comps: 0, compsEst: 0, compsNac: 0, texto: '8 treinamentos' },
+  II:  { treinos: 12, comps: 4, compsEst: 2, compsNac: 0, texto: '12 treinamentos e 4 competições (2 estaduais ou acima)' },
+  III: { treinos: 20, comps: 6, compsEst: 0, compsNac: 2, texto: '20 treinamentos e 6 competições (2 nacionais ou internacionais)' },
+};
+const HAB_AMBITO_PESO = { treino: 0, clube: 1, estadual: 2, nacional: 3, internacional: 4 };
+
+async function _habCarregar() {
+  const raw = await App.graph._readFile('habitualidades').catch(() => []);
+  return Array.isArray(raw) ? raw : [];
+}
+function _habChave(r) { return [r.data, r.hora, String(r.sigma || ''), r.qtd, _vipNorm(r.evento || ''), _vipNorm(r.calibre || '')].join('|'); }
+
+// Grupo de armas do registro: pela arma do SIGMA no cadastro; senão pela modalidade/calibre do documento.
+function habGrupoRegistro(r, armasCli) {
+  const sig = String(r.sigma || '').replace(/\D/g, '');
+  const arma = sig ? (armasCli || []).find(a => String(a.NumeroSIGMA || '').replace(/\D/g, '') === sig) : null;
+  if (arma) { const g = grupoArmaAtirador(arma); if (g) return { grupo: g, como: 'arma', arma }; }
+  const cal = String(r.calibre || '');
+  const ehLisa = /^\.?(10|12|16|20|24|28|32|36)\s*(GA|GAUGE)?$/i.test(cal.trim()) || /\bGA\b|\.410/i.test(cal);
+  const ehLonga = /308|30.?06|223|5[.,]56|7[.,]62|6[.,]5|243|270|300|7MM/i.test(cal);
+  const esp = r.modalidade || (ehLisa ? 'Espingarda' : (ehLonga ? 'Carabina/Fuzil' : 'Pistola'));
+  if (typeof regraGrupo !== 'function') return { grupo: '', como: '' };
+  const rg = regraGrupo(esp, cal.split('/')[0], '', esp === 'Espingarda' ? 'Lisa' : 'Raiada');
+  const tipo = _catTipo(esp, esp === 'Espingarda' ? 'Lisa' : 'Raiada');
+  return rg.grupo && tipo ? { grupo: `${tipo}-${rg.grupo.toLowerCase()}`, como: 'documento', arma: arma || null } : { grupo: '', como: '', arma: arma || null };
+}
+
+// Períodos de 12 meses (janela móvel) do mais recente para o mais antigo, até cobrir o registro mais antigo.
+function habPeriodos(hojeIso, maisAntigo, max = 5) {
+  const out = [];
+  let fim = new Date(hojeIso + 'T00:00:00');
+  for (let i = 0; i < max; i++) {
+    const ini = new Date(fim); ini.setFullYear(ini.getFullYear() - 1); ini.setDate(ini.getDate() + 1);
+    const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    out.push({ ini: iso(ini), fim: iso(fim) });
+    if (!maisAntigo || iso(ini) <= maisAntigo) break;
+    fim = new Date(ini); fim.setDate(fim.getDate() - 1);
+  }
+  return out;
+}
+// Resumo de um grupo num período: 1 habitualidade por dia (o dia vale como competição se teve competição)
+function habResumoPeriodo(regs, per) {
+  const dias = {};
+  regs.forEach(r => {
+    if (!r.data || r.data < per.ini || r.data > per.fim) return;
+    const d = dias[r.data] || (dias[r.data] = { comp: false, peso: 0 });
+    if (r.tipo === 'competicao') { d.comp = true; d.peso = Math.max(d.peso, HAB_AMBITO_PESO[r.ambito] || 1); }
+  });
+  const lista = Object.values(dias);
+  return {
+    dias: lista.length,
+    treinos: lista.filter(d => !d.comp).length,
+    comps: lista.filter(d => d.comp).length,
+    compsEst: lista.filter(d => d.comp && d.peso >= 2).length,
+    compsNac: lista.filter(d => d.comp && d.peso >= 3).length,
+    registros: regs.filter(r => r.data >= per.ini && r.data <= per.fim).length,
+  };
+}
+function habCumpre(res, nivel) {
+  const m = HAB_METAS[nivel] || HAB_METAS.I;
+  const falta = [];
+  if (res.treinos < m.treinos) falta.push(`${m.treinos - res.treinos} treinamento(s)`);
+  if (res.comps < m.comps) falta.push(`${m.comps - res.comps} competição(ões)`);
+  if (m.compsEst && res.compsEst < m.compsEst) falta.push(`${m.compsEst - res.compsEst} competição(ões) estadual(is) ou acima`);
+  if (m.compsNac && res.compsNac < m.compsNac) falta.push(`${m.compsNac - res.compsNac} competição(ões) nacional(is)/internacional(is)`);
+  return { ok: !falta.length, falta };
+}
+
+async function renderPerfilHabitualidades(cliente, armasCli) {
+  const nivel = cliente.NivelAtirador || 'I';
+  const todos = await _habCarregar();
+  const doc = todos.find(h => String(h.clienteId) === String(cliente.id)) || { registros: [], arquivos: [] };
+  // grupo atualizado pelo cadastro de armas de hoje
+  const regs = (doc.registros || []).map(r => { const g = habGrupoRegistro(r, armasCli); return { ...r, grupo: g.grupo, grupoComo: g.como, armaDesc: g.arma ? `${g.arma.Marca || ''} ${g.arma.Modelo || ''}`.trim() : '' }; });
+  window._habRegsPerfil = regs;
+  window._habClientePerfil = cliente;
+  const mudou = regs.some((r, i) => r.grupo !== (doc.registros[i] || {}).grupo);
+  if (mudou && doc.id) { doc.registros = regs.map(({ armaDesc, grupoComo, ...r }) => r); App.graph._writeFile('habitualidades', todos).catch(() => {}); }
+  const hoje = hojeISO();
+  const maisAntigo = regs.map(r => r.data).filter(Boolean).sort()[0] || '';
+  const periodos = habPeriodos(hoje, maisAntigo);
+  const armasAti = armasCli.filter(a => a.AtividadeCadastrada === 'Atirador');
+  const gruposArmas = new Set(armasAti.map(grupoArmaAtirador).filter(Boolean));
+  const gruposRegs = new Set(regs.map(r => r.grupo).filter(Boolean));
+  const meta = HAB_METAS[nivel] || HAB_METAS.I;
+  const card = (g) => {
+    const doGrupo = regs.filter(r => r.grupo === g.key);
+    const nArmas = armasAti.filter(a => grupoArmaAtirador(a) === g.key).length;
+    const linhas = periodos.map((per, i) => {
+      const res = habResumoPeriodo(doGrupo, per);
+      const c = habCumpre(res, nivel);
+      return `<tr>
+        <td style="white-space:nowrap">${i === 0 ? '<strong>Últimos 12 meses</strong><br>' : ''}<span style="font-size:12px;color:var(--text-muted)">${fmtDate(per.ini)} a ${fmtDate(per.fim)}</span></td>
+        <td style="text-align:center;font-weight:700;font-size:15px">${res.dias}</td>
+        <td style="text-align:center">${res.treinos}</td>
+        <td style="text-align:center">${res.comps}${res.comps ? `<div style="font-size:11px;color:var(--text-muted)">${res.compsEst} est.+ · ${res.compsNac} nac.+</div>` : ''}</td>
+        <td>${c.ok ? `<span class="badge badge-green"><i class="bi bi-check-circle-fill"></i> Cumpre o Nível ${esc(nivel)}</span>` : `<span class="badge badge-red" title="${esc(c.falta.join(' · '))}">Faltam ${esc(c.falta.join(' · '))}</span>`}</td>
+      </tr>`;
+    }).join('');
+    return `<div class="card" style="margin-bottom:14px">
+      <div class="card-header" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <h3 style="margin:0;font-size:14px"><i class="bi bi-bullseye me-1" style="color:${g.restrito ? '#dc2626' : '#2563eb'}"></i>Atirador — ${esc(g.label)}</h3>
+        <span class="badge" style="background:#e0e7ff;color:#3730a3">${nArmas} arma(s)</span>
+        <button class="btn btn-outline btn-sm" style="margin-left:auto" onclick="verRegistrosHabitualidade('${g.key}')"><i class="bi bi-list-ul"></i> Ver registros (${doGrupo.length})</button>
+      </div>
+      <div class="table-wrapper"><table>
+        <thead><tr><th>Período (12 meses)</th><th style="text-align:center">Habitualidades</th><th style="text-align:center">Treinos</th><th style="text-align:center">Competições</th><th>Meta do Nível ${esc(nivel)}</th></tr></thead>
+        <tbody>${doGrupo.length ? linhas : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:14px">Nenhuma habitualidade registrada para este grupo.</td></tr>`}</tbody>
+      </table></div>
+    </div>`;
+  };
+  const grupos = GRUPOS_ARMAS_ATIRADOR.filter(g => gruposArmas.has(g.key) || gruposRegs.has(g.key));
+  const semGrupo = regs.filter(r => !r.grupo);
+  const arquivos = doc.arquivos || [];
+  return `
+    <div class="card" style="margin-bottom:14px"><div class="card-body" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+      <div style="flex:1;min-width:260px;font-size:13px">
+        <div><strong>Nível ${esc(nivel)}</strong> — exige, em qualquer janela de 12 meses, <strong>${esc(meta.texto)}</strong> com arma de cada grupo do acervo.</div>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Conta 1 habitualidade por dia em cada grupo (vários registros no mesmo dia e no mesmo grupo valem 1). ${regs.length} registro(s) importado(s)${doc.atualizadoEm ? ` · última importação em ${fmtDate(String(doc.atualizadoEm).slice(0, 10))}${doc.atualizadoPor ? ' por ' + esc(doc.atualizadoPor) : ''}` : ''}.</div>
+        ${arquivos.length ? `<div style="font-size:12px;margin-top:4px">${arquivos.map(a => `<a href="${esc(a.webUrl || '#')}" target="_blank" rel="noopener" style="margin-right:10px"><i class="bi bi-file-earmark-pdf"></i> ${esc(a.nome)}</a>`).join('')}</div>` : ''}
+      </div>
+      ${CONFIG.waGatewayUrl ? `<button class="btn btn-primary btn-sm" onclick="importarHabitualidades('${escJs(String(cliente.id))}')"><i class="bi bi-cloud-download"></i> Importar Habitualidades</button>` : ''}
+    </div></div>
+    ${grupos.length ? grupos.map(card).join('') : `<div class="card"><div class="empty-state" style="padding:24px"><i class="bi bi-bullseye"></i><p>Nenhuma arma no acervo de Atirador e nenhuma habitualidade importada.</p></div></div>`}
+    ${semGrupo.length ? `<div class="card"><div class="card-header" style="display:flex;align-items:center;gap:8px"><h3 style="margin:0;font-size:14px"><i class="bi bi-question-circle me-1" style="color:#6b7280"></i>Registros sem grupo definido</h3><button class="btn btn-outline btn-sm" style="margin-left:auto" onclick="verRegistrosHabitualidade('')"><i class="bi bi-list-ul"></i> Ver registros (${semGrupo.length})</button></div>
+      <div class="card-body" style="font-size:12.5px;color:var(--text-muted)">O SIGMA desses registros não está no acervo do cliente e o documento não deixa claro o tipo de arma. Cadastre a arma (com o N° SIGMA) para que entrem na contagem.</div></div>` : ''}`;
+}
+
+function verRegistrosHabitualidade(grupoKey) {
+  const regs = (window._habRegsPerfil || []).filter(r => (r.grupo || '') === grupoKey).sort((a, b) => (b.data + b.hora).localeCompare(a.data + a.hora));
+  const g = GRUPOS_ARMAS_ATIRADOR.find(x => x.key === grupoKey);
+  const diasUnicos = new Set(regs.map(r => r.data)).size;
+  document.getElementById('modal-hab-registros')?.remove();
+  const m = document.createElement('div');
+  m.id = 'modal-hab-registros';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px';
+  m.onclick = (e) => { if (e.target === m) m.remove(); };
+  m.innerHTML = `<div style="background:#fff;border-radius:12px;padding:20px;max-width:900px;width:100%;max-height:85vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.25)">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:6px">
+      <h3 style="margin:0;font-size:15px"><i class="bi bi-list-ul me-2"></i>Habitualidades — ${esc(g ? 'Atirador — ' + g.label : 'sem grupo definido')}</h3>
+      <button onclick="document.getElementById('modal-hab-registros').remove()" style="background:none;border:none;cursor:pointer;font-size:22px;color:#666;line-height:1">×</button>
+    </div>
+    <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">${regs.length} registro(s) em ${diasUnicos} dia(s) diferente(s) — na contagem vale 1 por dia.</p>
+    <div class="table-wrapper"><table>
+      <thead><tr><th>Data e hora</th><th>SIGMA</th><th>Calibre</th><th>Arma</th><th>Qtd. munição</th><th>Evento</th><th>Clube / arquivo</th></tr></thead>
+      <tbody>${regs.map(r => `<tr>
+        <td style="white-space:nowrap">${fmtDate(r.data)} ${esc(r.hora || '')}</td>
+        <td>${esc(r.sigma || '—')}</td>
+        <td style="white-space:nowrap">${esc(r.calibre || '—')}</td>
+        <td style="font-size:12px">${r.armaDesc ? esc(r.armaDesc) : `<span style="color:var(--text-muted)">${r.grupoComo === 'documento' ? 'pelo documento' : 'não cadastrada'}</span>`}</td>
+        <td style="text-align:center">${esc(String(r.qtd ?? ''))}</td>
+        <td style="font-size:12px">${r.tipo === 'competicao' ? `<span class="badge badge-purple">Competição${r.ambito && r.ambito !== 'clube' ? ' ' + esc(r.ambito) : ''}</span> ` : ''}${esc(r.evento || '')}</td>
+        <td style="font-size:11.5px;color:var(--text-muted)">${esc(r.clube || '')}${r.arquivo ? `<br>${esc(r.arquivo)}` : ''}</td>
+      </tr>`).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--text-muted)">Nenhum registro.</td></tr>'}</tbody>
+    </table></div>
+  </div>`;
+  document.body.appendChild(m);
+}
+
+// Procura os ANEXO E nas pastas do cliente (servidor), mostra o que é novo e importa.
+async function importarHabitualidades(clienteId) {
+  const cliente = window._habClientePerfil && String(window._habClientePerfil.id) === String(clienteId) ? window._habClientePerfil : await App.graph.getItem(CONFIG.listas.clientes, clienteId);
+  showLoading();
+  let r, existentes;
+  try { [r, existentes] = await Promise.all([waApi('/habitualidades/cliente/' + encodeURIComponent(clienteId)), _habCarregar()]); }
+  catch (e) { hideLoading(); toast('Não foi possível ler as pastas: ' + e.message, 'error'); return; }
+  hideLoading();
+  const arquivos = (r.arquivos || []).filter(a => a.ehHabitualidade && (a.registros || []).length);
+  if (!arquivos.length) { toast('Nenhum arquivo de habitualidade encontrado nas pastas do cliente (procuro PDFs com "habitualidade" ou "Anexo E" no nome).', 'warning'); return; }
+  const doc = existentes.find(h => String(h.clienteId) === String(clienteId));
+  const chaves = new Set((doc ? doc.registros : []).map(_habChave));
+  const cpfCli = String(cliente.CPF || '').replace(/\D/g, '');
+  window._habImport = { clienteId, arquivos: arquivos.map(a => {
+    const novos = a.registros.filter(x => !chaves.has(_habChave(x)));
+    const cpfOk = !a.cpf || !cpfCli || String(a.cpf).replace(/\D/g, '') === cpfCli;
+    return { ...a, novos, cpfOk, marcado: cpfOk && novos.length > 0 };
+  }) };
+  _habRenderImport();
+}
+function _habRenderImport() {
+  const st = window._habImport; if (!st) return;
+  document.getElementById('modal-hab-import')?.remove();
+  const m = document.createElement('div');
+  m.id = 'modal-hab-import';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px';
+  const totNovos = st.arquivos.filter(a => a.marcado).reduce((n, a) => n + a.novos.length, 0);
+  m.innerHTML = `<div style="background:#fff;border-radius:12px;padding:20px;max-width:760px;width:100%;max-height:85vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.25)">
+    <h3 style="margin:0 0 6px;font-size:15px"><i class="bi bi-cloud-download me-2"></i>Importar Habitualidades</h3>
+    <p style="font-size:12.5px;color:var(--text-muted);margin:0 0 12px">Arquivos de habitualidade (ANEXO E) encontrados nas pastas do cliente. Registros que já estão no sistema não são duplicados.</p>
+    ${st.arquivos.map((a, i) => `<label style="display:flex;gap:10px;align-items:flex-start;border:1px solid ${a.cpfOk ? 'var(--border)' : '#fca5a5'};border-radius:8px;padding:10px 12px;margin-bottom:8px;cursor:pointer;background:${a.cpfOk ? '#fff' : '#fef2f2'}">
+      <input type="checkbox" ${a.marcado ? 'checked' : ''} ${a.novos.length ? '' : 'disabled'} onchange="window._habImport.arquivos[${i}].marcado=this.checked;_habRenderImport()" style="margin-top:3px" />
+      <div style="flex:1;min-width:0;font-size:13px">
+        <div><a href="${esc(a.webUrl || '#')}" target="_blank" rel="noopener" onclick="event.stopPropagation()"><strong>${esc(a.nome)}</strong></a></div>
+        <div style="font-size:12px;color:var(--text-muted)">${esc(a.clube || 'Clube não identificado')}${a.emissao ? ' · emitido em ' + fmtDate(a.emissao) : ''} · ${a.registros.length} registro(s) · <strong style="color:${a.novos.length ? 'var(--success)' : 'var(--text-muted)'}">${a.novos.length} novo(s)</strong></div>
+        ${a.cpfOk ? '' : `<div style="font-size:12px;color:#b91c1c;margin-top:2px"><i class="bi bi-exclamation-triangle-fill"></i> CPF do documento (${esc(a.cpf)}) diferente do CPF do cliente — ${esc(a.nome ? '' : '')}confira antes de importar.</div>`}
+      </div>
+    </label>`).join('')}
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+      <button class="btn btn-outline" onclick="document.getElementById('modal-hab-import').remove()">Cancelar</button>
+      <button class="btn btn-primary" ${totNovos ? '' : 'disabled'} onclick="_habConfirmarImport()"><i class="bi bi-check-lg"></i> Importar ${totNovos} registro(s)</button>
+    </div>
+  </div>`;
+  m.onclick = (e) => { if (e.target === m) m.remove(); };
+  document.body.appendChild(m);
+}
+async function _habConfirmarImport() {
+  const st = window._habImport; if (!st) return;
+  const sel = st.arquivos.filter(a => a.marcado && a.novos.length);
+  if (!sel.length) return;
+  showLoading();
+  try {
+    const armasCli = (await App.getArmas()).filter(a => String(a.ClienteId) === String(st.clienteId));
+    const todos = await _habCarregar();
+    let doc = todos.find(h => String(h.clienteId) === String(st.clienteId));
+    if (!doc) { doc = { id: String(st.clienteId), clienteId: String(st.clienteId), registros: [], arquivos: [] }; todos.push(doc); }
+    const chaves = new Set(doc.registros.map(_habChave));
+    let n = 0;
+    sel.forEach(a => {
+      a.novos.forEach(x => {
+        const k = _habChave(x); if (chaves.has(k)) return; chaves.add(k);
+        doc.registros.push({ ...x, clube: a.clube || '', arquivo: a.nome, grupo: habGrupoRegistro(x, armasCli).grupo });
+        n++;
+      });
+      doc.arquivos = (doc.arquivos || []).filter(f => f.id !== a.id).concat([{ id: a.id, nome: a.nome, webUrl: a.webUrl, clube: a.clube, emissao: a.emissao }]);
+    });
+    doc.registros.sort((x, y) => (y.data + y.hora).localeCompare(x.data + x.hora));
+    doc.atualizadoEm = new Date().toISOString();
+    doc.atualizadoPor = getCurrentUserName();
+    await App.graph._writeFile('habitualidades', todos);
+    await registrarHistCliente(st.clienteId, 'Habitualidades importadas', `${n} registro(s) de ${sel.map(a => a.nome).join(', ')}`);
+    document.getElementById('modal-hab-import')?.remove();
+    toast(`${n} habitualidade(s) importada(s).`, 'success');
+    window._habImport = null;
     renderPage();
   } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
