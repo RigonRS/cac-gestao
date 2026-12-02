@@ -13503,6 +13503,7 @@ const WA_DIAG_ROTULO = {
   'erro-nao-tratado':    ['bi-bug-fill', '#b91c1c', 'Erro interno (o servidor continuou funcionando)'],
   'historico-recebido':  ['bi-cloud-download', '#1d4ed8', 'Mensagens recebidas do celular (histórico)'],
   'recuperacao-pedida':  ['bi-cloud-arrow-down', '#1d4ed8', 'Pedido ao celular das mensagens que faltam'],
+  'status-confirmado':   ['bi-shield-check', '#15803d', 'Correção ativa: aviso <status> do WhatsApp respondido (evita a conexão "surda")'],
 };
 async function waAbrirDiagnostico() {
   const ov = _waModalSimples(`<div style="font-weight:600;font-size:16px;margin-bottom:8px"><i class="bi bi-activity me-1"></i>Diagnóstico da conexão</div><div id="wa-diag-corpo" style="font-size:13px;color:#667781">Carregando...</div>`);
