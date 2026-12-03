@@ -738,7 +738,7 @@ async function renderDashboard() {
         </div>
         <div class="card-body" style="padding:0">
           ${(() => {
-            const STATUS_MOV = ['Aguardando Pagamento GRU', 'Pronto para Análise', 'Em análise', 'Aguardando Protocolo (email)', 'Em Análise (Email)'];
+            const STATUS_MOV = ['Aguardando Pagamento GRU', 'Pronto para Análise', 'Em análise', 'Aguardando Protocolo (email)', 'Em Análise (Email)', 'Em Deferimento'];
             const lista = processos.filter(p => STATUS_MOV.includes(p.Status))
               .map(p => ({ p, iso: _getUltimoRegistroISO(p) }))
               .sort((a, b) => (b.iso || '').localeCompare(a.iso || ''))
@@ -886,6 +886,20 @@ async function renderDashboard() {
     `;
 }
 
+// "Posto de Atendimento: Caxias do Sul/RS – DPF/CXS/RS" (pela cidade do 1° endereço; tabela em postos-pf.js)
+function postoAtendimentoHtml(c) {
+  if (!c) return '';
+  const p = (typeof postoAtendimentoCliente === 'function') ? postoAtendimentoCliente(c) : null;
+  const uf = String(c.UF1Endereco || c.UF1 || '').trim().toUpperCase();
+  const cidade = [c.Cidade1, uf].filter(Boolean).join('/');
+  let val;
+  if (p) val = `<strong style="color:#1f2937">${esc(p.texto)}</strong>`;
+  else if (!c.Cidade1) val = `<span style="color:var(--text-muted)">sem cidade no 1° endereço</span>`;
+  else if (uf && uf !== 'RS') val = `<span style="color:var(--text-muted)">fora do RS (${esc(cidade)})</span>`;
+  else val = `<span style="color:#b45309" title="Confira a grafia da cidade no 1° endereço">cidade não encontrada na lista da PF (${esc(cidade)})</span>`;
+  return `<i class="bi bi-building me-1"></i>Posto de Atendimento: ${val}`;
+}
+
 function statusBadge(s) {
   const m = {
     'Aguardando Pagamento Cliente': { cls:'badge-orange', txt:'Ag. Pagamento' },
@@ -902,6 +916,8 @@ function statusBadge(s) {
     'Aguardando Docs':              { cls:'badge-yellow', txt:'Ag. Docs' },
     'Restituído':                   { cls:'badge-purple', txt:'Restituído' },
     'Em Análise (Email)':           { cls:'badge-blue',   txt:'Em Análise (Email)' },
+    'A Protocolar':                 { cls:'badge-teal',   txt:'A Protocolar' },
+    'Em Deferimento':               { cls:'badge-green',  txt:'Em Deferimento' },
   };
   return m[s] || { cls:'badge-gray', txt: s || '—' };
 }
@@ -910,10 +926,12 @@ const STATUS_PROCESSO = [
   'Parado',
   'Processo Futuro',
   'Aguardando Documentos',
+  'A Protocolar',
   'Aguardando Pagamento GRU',
   'Pronto para Análise',
   'Em análise',
   'Em Análise (Email)',
+  'Em Deferimento',
   'Aguardando Assinatura',
   'Aguardando Protocolo (email)',
   'Restituído',
@@ -2324,6 +2342,7 @@ async function renderClientePerfil(id, tab = 'dados') {
       <div class="profile-info">
         <h2><span class="${clienteVIP(cliente) ? 'nome-vip' : ''}">${esc(cliente.Title)}</span>${cliente.PossuiIntermediador === 'sim' && cliente.IntermediadorNome ? ` <span style="font-size:14px;font-weight:500;color:var(--text-muted)" title="Intermediador: quem fala pelo cliente">(${esc(cliente.IntermediadorNome)})</span>` : ''}${clienteVIP(cliente) ? ' <span class="badge badge-vip" style="vertical-align:middle"><i class="bi bi-award-fill"></i> VIP</span>' : ''}${inativo ? ' <span class="badge badge-red" style="vertical-align:middle">Inativo</span>' : ''}</h2>
         <p>CPF: ${esc(cliente.CPF || '—')} &nbsp;·&nbsp; CR: ${esc(cliente.NumeroCR || '—')} &nbsp;·&nbsp; ${cats || '<span class="badge badge-gray">Sem categoria</span>'}</p>
+        <p style="font-size:13px;margin-top:2px">${postoAtendimentoHtml(cliente)}</p>
         <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);cursor:pointer;margin-top:2px">
           <input type="checkbox" ${cliente.NaoAnalisarVencimentos === 'sim' ? 'checked' : ''} onchange="toggleNaoAnalisarVencimentos('${id}',this.checked)" />
           Não analisar vencimentos de Docs
@@ -4524,7 +4543,7 @@ function sortProcessos(field) {
 // ============================================================
 // CONSULTA DE PROCESSOS
 // ============================================================
-const STATUS_CONSULTA = ['Em análise', 'Em Análise (Email)', 'Pronto para Análise', 'Aguardando Pagamento GRU', 'Aguardando Protocolo (email)'];
+const STATUS_CONSULTA = ['Em análise', 'Em Análise (Email)', 'Em Deferimento', 'Pronto para Análise', 'Aguardando Pagamento GRU', 'Aguardando Protocolo (email)'];
 
 function _getUltimoRegistroISO(p) {
   try {
@@ -4683,8 +4702,8 @@ function imprimirConsultaProcessos() {
 // ============================================================
 // MEUS PROCESSOS
 // ============================================================
-const STATUS_A_PROTOCOLAR = ['Parado', 'Aguardando Documentos', 'Aguardando Pagamento GRU', 'Aguardando Assinatura', 'Aguardando Protocolo (email)', 'Restituído'];
-const STATUS_PROTOCOLADOS = ['Pronto para Análise', 'Em análise', 'Em Análise (Email)'];
+const STATUS_A_PROTOCOLAR = ['Parado', 'Aguardando Documentos', 'A Protocolar', 'Aguardando Pagamento GRU', 'Aguardando Assinatura', 'Aguardando Protocolo (email)', 'Restituído'];
+const STATUS_PROTOCOLADOS = ['Pronto para Análise', 'Em análise', 'Em Análise (Email)', 'Em Deferimento'];
 const MEUS_PROCESSOS_TABS = [
   { key: 'aprotocolar',  label: 'A Protocolar' },
   { key: 'protocolados', label: 'Protocolados' },
@@ -7169,6 +7188,7 @@ async function renderProcessoDetalhe(id) {
         <div>
           <div style="font-size:18px;font-weight:700;margin-bottom:4px">${esc(processo.TipoProcesso||'—')}${processo.Restituido ? ' <span style="background:#9333ea;color:#fff;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:700;vertical-align:middle"><i class="bi bi-arrow-return-left"></i> Restituído</span>' : ''}</div>
           ${processo.Responsavel ? `<div style="font-size:12px;color:var(--text-muted);margin-bottom:4px"><i class="bi bi-person-check me-1"></i>Responsável: <strong style="color:#1f2937">${esc(processo.Responsavel)}</strong></div>` : ''}
+          ${_clienteDetalhe && _clienteDetalhe.id ? `<div style="font-size:12px;color:var(--text-muted);margin-bottom:4px">${postoAtendimentoHtml(_clienteDetalhe)}</div>` : ''}
           ${(processo.demandaNumero || _demandaVinculada) ? `<div style="font-size:12px;color:var(--text-muted);margin-bottom:4px"><i class="bi bi-clipboard-check me-1"></i>Demanda: <strong style="color:#1f2937">${esc(processo.demandaNumero || _demandaVinculada?.numero || '—')}</strong>${_orcVinculado ? ` <span style="color:var(--text-muted)">· Orçamento ${esc(_orcVinculado.numero||'')}</span>` : ''}</div>` : ''}
           <div style="color:var(--text-muted);font-size:13px">
             <a style="cursor:pointer;color:var(--accent);font-weight:700" onclick="navigate('clientes/perfil',{id:'${processo.ClienteId}'})" title="Abrir perfil do cliente">${esc(processo.ClienteNome||'—')}</a>
@@ -7190,6 +7210,7 @@ async function renderProcessoDetalhe(id) {
               <span style="color:var(--text-muted)">Senha GOV:</span>
               <strong>${esc(_clienteDetalhe.SenhaGOV)}</strong>
               <button class="btn-copy" onclick="copiarCampo(this)" data-val="${esc(_clienteDetalhe.SenhaGOV)}" title="Copiar Senha GOV"><i class="bi bi-clipboard"></i></button>
+              ${_clienteDetalhe.VerificacaoEtapas === 'Sim' ? '<span class="badge badge-blue" style="font-size:11px" title="Verificação em 2 etapas ativa"><i class="bi bi-shield-lock-fill"></i> 2 etapas</span>' : ''}
             </div>` : ''}
           </div>` : ''}
         </div>
@@ -7570,7 +7591,7 @@ async function atualizarStatus(id, novoStatus) {
     mostrarSeletorProcessoFuturo(id);
     return;
   }
-  const statusRestritos = ['Pronto para Análise', 'Em análise'];
+  const statusRestritos = ['Pronto para Análise', 'Em análise', 'Em Deferimento'];
   if (statusRestritos.includes(novoStatus)) {
     const p = window._processoDetalhe;
     const semGRU = processoSemGRU(p);
@@ -8446,6 +8467,7 @@ async function atualizarChecklistItem(processoId, index, concluido, observacao) 
     const processo = await App.graph.getItem(CONFIG.listas.processos, processoId);
     const checklist = JSON.parse(processo.ChecklistJSON || '[]');
     if (!checklist[index]) return;
+    const eraTodosMarcados = checklist.length > 0 && checklist.every(i => i.concluido);
     checklist[index].concluido  = concluido;
     checklist[index].observacao = observacao;
     await App.graph.updateItem(CONFIG.listas.processos, processoId, { ChecklistJSON: JSON.stringify(checklist) });
@@ -8457,17 +8479,30 @@ async function atualizarChecklistItem(processoId, index, concluido, observacao) 
     const txt = document.querySelector('.progress-text');
     if (bar) bar.style.width = pct + '%';
     if (txt) txt.textContent = `${concluidos}/${checklist.length}`;
-    // Regra: ao marcar um item com o processo "Parado", avança para "Aguardando Documentos".
-    if (concluido && processo.Status === 'Parado') {
-      await _avancarParadoParaAgDocs(processoId, processo);
-    }
+    // Regras automáticas do checklist:
+    //  - todos os itens marcados (processo Parado / Ag. Documentos) -> "A Protocolar";
+    //  - marcou um item com o processo "Parado" -> "Aguardando Documentos";
+    //  - desmarcou um item de um checklist que estava completo, com status "A Protocolar" -> "Aguardando Documentos".
+    const novoAuto = _statusAutoChecklist(processo.Status, eraTodosMarcados, checklist.length > 0 && checklist.every(i => i.concluido), concluido);
+    if (novoAuto) await _mudarStatusPeloChecklist(processoId, processo, novoAuto);
     App.invalidateCache('processos');
   } catch(e) { toast(e.message, 'error'); }
 }
 
-// Avança um processo "Parado" para "Aguardando Documentos" (usado ao marcar o checklist).
+// Qual status o checklist deve colocar automaticamente (ou null para não mexer).
+// eraTodos = estava completo antes; ficouTodos = ficou completo agora; marcou = a ação foi marcar.
+const STATUS_VAO_PARA_A_PROTOCOLAR = ['Parado', 'Aguardando Documentos'];
+function _statusAutoChecklist(statusAtual, eraTodos, ficouTodos, marcou) {
+  if (marcou && ficouTodos && STATUS_VAO_PARA_A_PROTOCOLAR.includes(statusAtual)) return 'A Protocolar';
+  if (marcou && statusAtual === 'Parado') return 'Aguardando Documentos';
+  if (!marcou && eraTodos && !ficouTodos && statusAtual === 'A Protocolar') return 'Aguardando Documentos';
+  return null;
+}
 async function _avancarParadoParaAgDocs(processoId, processo) {
-  const novoStatus = 'Aguardando Documentos';
+  return _mudarStatusPeloChecklist(processoId, processo, 'Aguardando Documentos');
+}
+// Troca o status do processo por causa do checklist (fica no histórico como "Sistema (checklist)").
+async function _mudarStatusPeloChecklist(processoId, processo, novoStatus) {
   const historico = JSON.parse(processo.HistoricoStatus || '[]');
   const agora = new Date();
   historico.push({
@@ -8485,7 +8520,7 @@ async function _avancarParadoParaAgDocs(processoId, processo) {
   const b = statusBadge(novoStatus);
   const badge = document.getElementById('status-badge-detalhe'); if (badge) { badge.className = `badge ${b.cls}`; badge.textContent = b.txt; }
   const histBody = document.getElementById('historico-status-body'); if (histBody) histBody.innerHTML = renderHistoricoStatus(historico, processoId);
-  toast('Status alterado automaticamente para "Aguardando Documentos".', 'info');
+  toast(`Status alterado automaticamente para "${novoStatus}".`, 'info');
 }
 
 // Marca (ou desmarca) todos os itens do checklist de uma só vez
@@ -8499,10 +8534,9 @@ async function marcarTodosChecklist(processoId) {
     const todosMarcados = checklist.every(i => i.concluido);
     checklist.forEach(i => { i.concluido = !todosMarcados; });
     await App.graph.updateItem(CONFIG.listas.processos, processoId, { ChecklistJSON: JSON.stringify(checklist) });
-    // Se acabou de MARCAR (não desmarcar) e o processo está "Parado", avança para "Aguardando Documentos".
-    if (!todosMarcados && processo.Status === 'Parado') {
-      await _avancarParadoParaAgDocs(processoId, processo);
-    }
+    // Marcou tudo: Parado/Ag. Documentos -> "A Protocolar". Desmarcou tudo com "A Protocolar" -> "Aguardando Documentos".
+    const novoAuto = _statusAutoChecklist(processo.Status, todosMarcados, !todosMarcados, !todosMarcados);
+    if (novoAuto) await _mudarStatusPeloChecklist(processoId, processo, novoAuto);
     App.invalidateCache('processos');
     if (window._processoDetalhe && String(window._processoDetalhe.id) === String(processoId)) {
       window._processoDetalhe.ChecklistJSON = JSON.stringify(checklist);
@@ -8707,7 +8741,7 @@ async function salvarObservacoesProcesso(id) {
 }
 
 const STATUS_BLOQUEIO_WHATSAPP = [
-  'Parado','Processo Futuro','Aguardando Documentos',
+  'Parado','Processo Futuro','Aguardando Documentos','A Protocolar',
   'Aguardando Pagamento GRU','Desistência Cliente','Aguardando Assinatura','Indeferido'
 ];
 
@@ -12287,6 +12321,8 @@ function waNorm(m) {
     replyId: m.replyId || m.reply_id || null,
     deleted: !!m.deleted,
     edited: m.edited || null,
+    status: (m.status === null || m.status === undefined || m.status === '') ? null : Number(m.status),
+    raw: m.raw || null,
   };
 }
 
@@ -12441,7 +12477,7 @@ async function renderWhatsApp() {
       .wa-desconectar{background:none;border:1px solid var(--danger);color:var(--danger);border-radius:6px;font-size:11px;padding:3px 8px;cursor:pointer;flex-shrink:0;white-space:nowrap}
       .wa-desconectar:hover{background:var(--danger);color:#fff}
       .wa-tabs{display:flex;gap:6px;padding:8px 8px 0;position:relative}
-      .wa-tab{flex:1;background:#f0f2f5;border:none;border-radius:8px;padding:6px 8px;font-size:12.5px;font-weight:600;color:#54656f;cursor:pointer}
+      .wa-tab{flex:1 1 auto;white-space:nowrap;background:#f0f2f5;border:none;border-radius:8px;padding:6px 7px;font-size:12.5px;font-weight:600;color:#54656f;cursor:pointer}
       .wa-tab.ativo{background:#25d366;color:#fff}
       .wa-tab.mais{flex:0 0 auto;padding:6px 10px}
       .wa-tab .cont{background:rgba(0,0,0,.12);border-radius:999px;padding:0 6px;margin-left:4px;font-size:11px}
@@ -12469,8 +12505,28 @@ async function renderWhatsApp() {
       .wa-responder .rnome{font-weight:600;color:#128c7e;font-size:12px}
       .wa-resizer{width:5px;cursor:col-resize;background:transparent;flex-shrink:0}
       .wa-resizer:hover{background:#25d366}
-      .wa-search{padding:8px}
-      .wa-search input{width:100%;border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:13px}
+      .wa-search{padding:8px;position:relative}
+      .wa-search input{width:100%;border:1px solid var(--border);border-radius:8px;padding:7px 28px 7px 32px;font-size:13px}
+      .wa-search .lupa{position:absolute;left:19px;top:50%;transform:translateY(-50%);color:#667781;font-size:14px;pointer-events:none}
+      .wa-search .limpar{position:absolute;right:14px;top:50%;transform:translateY(-50%);background:none;border:none;color:#667781;cursor:pointer;font-size:15px;padding:2px 4px;display:none}
+      .wa-item .prev i.bi{font-size:13px;vertical-align:-1px}
+      .wa-tick{font-size:14px;color:#8696a0;vertical-align:-2px}
+      .wa-tick.lida{color:#53bdeb}
+      .wa-tick.err{color:#dc2626}
+      .wa-bubble .hora .wa-tick{font-size:15px;margin-left:2px}
+      .wa-ir-fim{position:absolute;right:22px;bottom:84px;width:40px;height:40px;border-radius:50%;border:none;background:#fff;color:#54656f;box-shadow:0 1px 4px rgba(0,0,0,.3);cursor:pointer;font-size:20px;display:none;align-items:center;justify-content:center;z-index:4}
+      .wa-ir-fim:hover{background:#f5f6f6}
+      .wa-ir-fim .cont{position:absolute;top:-6px;right:-4px;background:#25d366;color:#fff;font-size:10.5px;font-weight:700;border-radius:999px;min-width:19px;height:19px;line-height:19px;text-align:center;padding:0 5px}
+      .wa-busca-conv{display:none;align-items:center;gap:6px;padding:6px 12px;background:#f0f2f5;border-bottom:1px solid var(--border)}
+      .wa-busca-conv input{flex:1;border:1px solid var(--border);border-radius:8px;padding:6px 10px;font-size:13px;min-width:0}
+      .wa-busca-conv .cont{font-size:12px;color:#667781;white-space:nowrap;min-width:52px;text-align:center}
+      .wa-busca-conv button{background:none;border:none;cursor:pointer;color:#54656f;font-size:16px;padding:2px 6px}
+      .wa-busca-conv button:disabled{opacity:.35;cursor:default}
+      mark.wa-mark{background:#fde68a;color:inherit;padding:0 1px;border-radius:2px}
+      mark.wa-mark.atual{background:#f59e0b;color:#fff}
+      .wa-audio{display:flex;align-items:center;gap:6px}
+      .wa-vel{border:none;background:rgba(0,0,0,.08);color:#54656f;border-radius:999px;font-size:11.5px;font-weight:700;padding:3px 8px;cursor:pointer;min-width:40px}
+      .wa-vel:hover{background:rgba(0,0,0,.14)}
       .wa-nome-link{cursor:pointer}
       .wa-nome-link:hover{text-decoration:underline}
       .wa-list{flex:1;overflow-y:auto}
@@ -12556,20 +12612,30 @@ async function renderWhatsApp() {
         <div class="wa-tabs" id="wa-tabs">
           <button class="wa-tab ativo" data-aba="tudo" onclick="waSetAba('tudo')">Tudo</button>
           <button class="wa-tab" data-aba="nlidas" onclick="waSetAba('nlidas')">Não lidas</button>
+          <button class="wa-tab" data-aba="minhas" onclick="waSetAba('minhas')" title="Conversas em que você enviou mensagem nos últimos ${WA_MINHAS_DIAS} dias">Minhas conversas</button>
           <button class="wa-tab mais" onclick="waToggleFiltros(event)" title="Mais filtros"><i class="bi bi-funnel"></i> <i class="bi bi-caret-down-fill" style="font-size:9px"></i></button>
           <div class="wa-filtros-menu" id="wa-filtros-menu" style="display:none">
             <button onclick="waSetFiltroEspecial('orcamentos')"><i class="bi bi-calculator me-2"></i>Orçamentos Pendentes</button>
             <button onclick="waSetFiltroEspecial('debitos')"><i class="bi bi-cash-coin me-2"></i>Débitos Pendentes</button>
           </div>
         </div>
-        <div class="wa-search"><input id="wa-busca" placeholder="Buscar conversa ou mensagem..." oninput="waOnBusca()" /></div>
+        <div class="wa-search"><i class="bi bi-search lupa"></i><input id="wa-busca" placeholder="Pesquisar conversa ou mensagem..." oninput="waOnBusca()" onkeydown="if(event.key==='Escape'){this.value='';waOnBusca();}" /><button class="limpar" id="wa-busca-limpar" title="Limpar pesquisa" onclick="const i=document.getElementById('wa-busca');i.value='';waOnBusca();i.focus()"><i class="bi bi-x-lg"></i></button></div>
         <div class="wa-list" id="wa-lista"></div>
       </div>
       <div class="wa-resizer" id="wa-resizer" onmousedown="waIniciarResize(event)" title="Arraste para redimensionar"></div>
       <div class="wa-main" style="position:relative">
         <div class="wa-header" id="wa-header" style="display:none"></div>
+        <div class="wa-busca-conv" id="wa-busca-conv">
+          <i class="bi bi-search" style="color:#667781"></i>
+          <input id="wa-busca-conv-input" placeholder="Procurar nesta conversa..." oninput="waOnBuscaConversa()" onkeydown="waBuscaConversaTecla(event)" />
+          <span class="cont" id="wa-busca-conv-cont"></span>
+          <button id="wa-busca-conv-ant" title="Ocorrência anterior (mais antiga) — Enter" onclick="waBuscaConversaPasso(-1)"><i class="bi bi-chevron-up"></i></button>
+          <button id="wa-busca-conv-prox" title="Próxima ocorrência (mais recente) — Shift+Enter" onclick="waBuscaConversaPasso(1)"><i class="bi bi-chevron-down"></i></button>
+          <button title="Fechar pesquisa (Esc)" onclick="waFecharBuscaConversa()"><i class="bi bi-x-lg"></i></button>
+        </div>
         <div class="wa-data-flutuante" id="wa-data-flutuante"></div>
-        <div class="wa-thread" id="wa-thread" onscroll="waAtualizarDataFlutuante()"></div>
+        <div class="wa-thread" id="wa-thread" onscroll="waOnScrollThread()"></div>
+        <button class="wa-ir-fim" id="wa-ir-fim" title="Ir para a última mensagem" onclick="waIrAoFim()"><i class="bi bi-chevron-double-down"></i><span class="cont" id="wa-ir-fim-cont" style="display:none"></span></button>
         <div class="wa-composer" id="wa-composer" style="display:none">
           <div class="wa-responder" id="wa-responder"></div>
           <div class="wa-anexo" id="wa-anexo"></div>
@@ -12656,6 +12722,7 @@ function waConectar() {
     });
     socket.on('reaction', d => waOnReaction(d));
     socket.on('message-update', d => waOnMessageUpdate(d));
+    socket.on('chat-preview', p => waOnChatPreview(p));
     socket.on('presence', d => waOnPresenca(d));
     // Conversa marcada como resolvida por algum atendente (só registra; não muda a lista de chats).
     socket.on('resolved', () => {});
@@ -12765,8 +12832,32 @@ async function waDesconectar() {
 }
 
 // ---- Abas Tudo / Não lidas ----
+// "Minhas conversas": conversas em que o operador logado enviou mensagem nos últimos dias
+const WA_MINHAS_DIAS = 7;
+async function waCarregarMinhas(forcar = false) {
+  const st = window._wa.minhas;
+  if (!forcar && st && (Date.now() - st.t) < 60000) return;
+  try {
+    const r = await waApi(`/minhas-conversas?dias=${WA_MINHAS_DIAS}`);
+    window._wa.minhas = { t: Date.now(), jids: new Set((r.conversas || []).map(x => x.jid)), erro: null };
+  } catch (e) {
+    window._wa.minhas = { t: Date.now(), jids: (st && st.jids) || new Set(), erro: e.message };
+  }
+  if (window._wa.aba === 'minhas') waRenderLista();
+}
+function waMarcarMinha(jid) {
+  if (!jid) return;
+  const st = window._wa.minhas || (window._wa.minhas = { t: 0, jids: new Set(), erro: null });
+  waJidsDoGrupo(jid).forEach(j => st.jids.add(j));
+}
+function waEhMinha(c) {
+  const st = window._wa.minhas;
+  return !!(st && st.jids && (c.jids || [c.jid]).some(j => st.jids.has(j)));
+}
+
 function waSetAba(aba) {
   window._wa.aba = aba;
+  if (aba === 'minhas') waCarregarMinhas(true);
   window._wa.filtroDados = null;
   waFecharFiltros();
   document.querySelectorAll('#wa-tabs .wa-tab').forEach(b => b.classList.toggle('ativo', b.dataset.aba === aba));
@@ -12905,6 +12996,77 @@ function waContatosBuscaHtml(termoRaw, termo) {
 }
 
 // Agrupa conversas do mesmo contato (jid de telefone + jid @lid) numa só, por telefone
+// ---- Resumo da última mensagem na lista (ícones iguais ao WhatsApp) ----
+const WA_CAMPOS_ULTIMA = ['last_ts', 'last_message', 'last_type', 'last_meta', 'last_from_me', 'last_status', 'last_deleted', 'last_id'];
+function waFmtDuracao(seg) {
+  const s = Math.max(0, Math.round(Number(seg) || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+// Tiques: 0 erro, 1 enviando (relógio), 2 enviada (✓), 3 entregue (✓✓), 4/5 lida/ouvida (✓✓ azul)
+function waTicksHtml(status) {
+  if (status === null || status === undefined || status === '') return '';
+  const st = Number(status);
+  if (st === 0) return '<i class="bi bi-exclamation-circle wa-tick err" title="Não foi enviada"></i>';
+  if (st === 1) return '<i class="bi bi-clock wa-tick" title="Enviando..."></i>';
+  if (st === 2) return '<i class="bi bi-check2 wa-tick" title="Enviada"></i>';
+  if (st === 3) return '<i class="bi bi-check2-all wa-tick" title="Entregue"></i>';
+  if (st >= 4) return `<i class="bi bi-check2-all wa-tick lida" title="${st >= 5 ? 'Ouvida' : 'Lida'}"></i>`;
+  return '';
+}
+// Detalhes (duração, áudio gravado, encaminhada) a partir da mensagem original do WhatsApp
+function waMetaDeRaw(raw) {
+  const meta = {};
+  try {
+    const p = typeof raw === 'string' ? JSON.parse(raw || 'null') : raw;
+    const msg = (p && p.message) || {};
+    const c = msg.audioMessage || msg.videoMessage || msg.ptvMessage || msg.imageMessage || msg.documentMessage || msg.stickerMessage || msg.extendedTextMessage;
+    if (c) {
+      if (c.seconds != null) meta.seg = Number(c.seconds) || 0;
+      if (msg.audioMessage && c.ptt) meta.ptt = 1;
+      if (msg.ptvMessage) meta.ptv = 1;
+      if (c.contextInfo && (c.contextInfo.isForwarded || Number(c.contextInfo.forwardingScore) > 0)) meta.fwd = 1;
+    }
+  } catch (e) {}
+  return meta;
+}
+function waMetaDe(c) {
+  if (!c || !c.last_meta) return {};
+  if (typeof c.last_meta === 'object') return c.last_meta;
+  try { return JSON.parse(c.last_meta) || {}; } catch (e) { return {}; }
+}
+// Nome de arquivo gerado automaticamente (ex.: audio-2026-12-03T19-12-50-3F7792.ogg; codecs=opus): não é texto do usuário
+const WA_NOME_AUTO_RE = /^(audio|image|video|sticker|document)-\d{4}-\d{2}-\d{2}T[\w-]*\.[\w]+(;.*)?$/i;
+function waPreviewHtml(c) {
+  let tipo = c.last_type;
+  let txt = String(c.last_message || '');
+  // Servidor ainda sem o resumo novo: reconhece o formato antigo "[tipo] texto"
+  if (!tipo) {
+    const mm = txt.match(/^\[(audio|image|video|document|sticker)\]\s*([\s\S]*)$/);
+    if (mm) { tipo = mm[1]; txt = mm[2]; } else tipo = 'text';
+  }
+  if (WA_NOME_AUTO_RE.test(txt.trim())) txt = '';
+  const meta = waMetaDe(c);
+  const meu = Number(c.last_from_me) === 1;
+  const ticks = meu ? waTicksHtml(c.last_status) : '';
+  const pre = ticks ? ticks + ' ' : '';
+  const ic = (cls, cor) => `<i class="bi ${cls}"${cor ? ` style="color:${cor}"` : ''}></i> `;
+  if (Number(c.last_deleted) === 1) return `${ic('bi-slash-circle')}<i>${meu ? 'Você apagou esta mensagem' : 'Esta mensagem foi apagada'}</i>`;
+  switch (tipo) {
+    case 'audio': {
+      const dur = meta.seg != null ? waFmtDuracao(meta.seg) : 'Áudio';
+      // Áudio gravado na hora: microfone. Encaminhado (ou arquivo de áudio): fone de ouvido.
+      if (meta.ptt && !meta.fwd) return pre + ic('bi-mic-fill', meu ? '#8696a0' : '#25d366') + esc(dur);
+      return pre + ic('bi-headphones') + esc(dur);
+    }
+    case 'image':    return pre + ic('bi-image') + esc(txt || 'Foto');
+    case 'sticker':  return pre + ic('bi-sticky') + 'Figurinha';
+    case 'video':    return pre + ic(meta.ptv ? 'bi-camera-video-fill' : 'bi-camera-video') + esc(txt || (meta.seg != null ? waFmtDuracao(meta.seg) : 'Vídeo'));
+    case 'document': return pre + ic('bi-file-earmark-text') + esc(meta.nome || txt || 'Documento');
+    case 'indecifravel': return ic('bi-exclamation-triangle', '#b45309') + esc(txt || 'Mensagem não lida pelo sistema — confira no celular');
+    default: return pre + (meta.fwd ? ic('bi-arrow-return-right') : '') + esc(txt);
+  }
+}
+
 function waGrupos() {
   const grupos = {};
   for (const c of (window._wa.chats || [])) {
@@ -12915,7 +13077,7 @@ function waGrupos() {
     else {
       g.jids.push(c.jid);
       g.unread = (g.unread || 0) + (c.unread || 0);
-      if ((c.last_ts || 0) > (g.last_ts || 0)) { g.last_ts = c.last_ts; g.last_message = c.last_message; }
+      if ((c.last_ts || 0) > (g.last_ts || 0)) { WA_CAMPOS_ULTIMA.forEach(k => { g[k] = c[k]; }); }
       if (String(c.jid).endsWith('@s.whatsapp.net')) g.jid = c.jid; // prefere o jid de telefone (para enviar)
       if (!g.phone && c.phone) g.phone = c.phone;
       if (!g.name && c.name) g.name = c.name;
@@ -12966,8 +13128,11 @@ function waRenderLista() {
   if (aba === 'orcamentos' || aba === 'debitos') { waRenderFiltroEspecial(); return; }
   const termoRaw = (document.getElementById('wa-busca')?.value || '').trim();
   const termo = termoRaw.toLowerCase();
+  if (aba === 'minhas' && !window._wa.minhas) waCarregarMinhas();
+  const btnLimpar = document.getElementById('wa-busca-limpar'); if (btnLimpar) btnLimpar.style.display = termoRaw ? 'block' : 'none';
   const rows = grupos
     .filter(c => aba !== 'nlidas' || (c.unread || 0) > 0)
+    .filter(c => aba !== 'minhas' || waEhMinha(c))
     .filter(c => { const nome = waNomeChat(c).toLowerCase(); return !termo || nome.includes(termo) || String(c.jid).includes(termo); })
     .map(c => {
       const ativo = c.jid === window._wa.jidAtivo;
@@ -12977,7 +13142,7 @@ function waRenderLista() {
         ${waAvatarHtml(nome, c.jid, 44)}
         <div style="flex:1;min-width:0">
           <div style="display:flex;justify-content:space-between;gap:6px"><span class="nome">${esc(nome)}</span><span style="font-size:11px;color:#667781;flex-shrink:0">${hora}</span></div>
-          <div style="display:flex;justify-content:space-between;gap:6px"><span class="prev">${esc(c.last_message || '')}</span>${c.unread ? `<span style="background:#25d366;color:#fff;font-size:10px;font-weight:700;border-radius:999px;min-width:18px;height:18px;line-height:18px;text-align:center;padding:0 5px;flex-shrink:0">${c.unread}</span>` : ''}</div>
+          <div style="display:flex;justify-content:space-between;gap:6px"><span class="prev">${waPreviewHtml(c)}</span>${c.unread ? `<span style="background:#25d366;color:#fff;font-size:10px;font-weight:700;border-radius:999px;min-width:18px;height:18px;line-height:18px;text-align:center;padding:0 5px;flex-shrink:0">${c.unread}</span>` : ''}</div>
         </div>
       </div>`;
     }).join('');
@@ -12987,7 +13152,13 @@ function waRenderLista() {
   const contatosHtml = termoRaw ? waContatosBuscaHtml(termoRaw, termo) : '';
   const msgsHtml = termoRaw.length >= 2 ? waMensagensBuscaHtml(termoRaw) : '';
   let corpo = rows;
-  if (!corpo && !contatosHtml && !msgsHtml) corpo = `<div style="padding:16px;color:#667781;font-size:13px">${aba === 'nlidas' ? 'Nenhuma conversa não lida.' : (termoRaw ? 'Nenhuma conversa encontrada.' : 'Nenhuma conversa ainda.')}</div>`;
+  const vazioMinhas = () => {
+    const st = window._wa.minhas;
+    if (!st || !st.t) return 'Carregando suas conversas...';
+    if (st.erro) return `Não foi possível carregar suas conversas (${esc(st.erro)}). Se o erro persistir, atualize o servidor do WhatsApp.`;
+    return `Você não enviou mensagens nos últimos ${WA_MINHAS_DIAS} dias.`;
+  };
+  if (!corpo && !contatosHtml && !msgsHtml) corpo = `<div style="padding:16px;color:#667781;font-size:13px">${termoRaw ? 'Nenhuma conversa encontrada.' : (aba === 'nlidas' ? 'Nenhuma conversa não lida.' : (aba === 'minhas' ? vazioMinhas() : 'Nenhuma conversa ainda.'))}</div>`;
   lista.innerHTML = btnLer + corpo + contatosHtml + msgsHtml;
 }
 
@@ -13049,6 +13220,7 @@ function waRenderHeader() {
         <div id="wa-header-sub" style="font-size:12px;color:#667781" data-padrao="${esc((cli || chat.name) ? numero : '')}">${esc((cli || chat.name) ? numero : '')}</div>
       </div>
     </div>
+    <button class="btn btn-ghost btn-sm" title="Procurar nesta conversa" onclick="waAbrirBuscaConversa()"><i class="bi bi-search"></i></button>
     <button class="btn btn-ghost btn-sm" title="Buscar no celular mensagens que faltam nesta conversa" onclick="waRecuperarMensagens()"><i class="bi bi-cloud-download"></i></button>
     <button class="btn btn-ghost btn-sm" title="Marcar como não lida" onclick="waMarcarNaoLida()"><i class="bi bi-envelope"></i></button>
     ${waEhGrupo(chat) ? '' : `<button class="btn btn-ghost btn-sm" title="Marcar como resolvida (não entra no aviso de conversas sem resposta)" onclick="waResolverConversa()"><i class="bi bi-check2-all" style="color:#16a34a"></i></button>`}
@@ -13204,7 +13376,7 @@ async function waAbrirPerfil() {
           ${cli ? `<div style="background:#f8fafc;border:1px solid var(--border);border-radius:8px;padding:8px 12px;margin-bottom:12px;font-size:13px">
               ${[['CPF', cli.CPF], ['Senha GOV', cli.SenhaGOV]].map(([rot, v]) => `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0">
                 <span style="color:#667781;min-width:80px">${rot}</span>
-                <strong style="flex:1;word-break:break-all">${v ? esc(v) : '<span style="color:#94a3b8;font-weight:400">não cadastrado</span>'}</strong>
+                <strong style="flex:1;word-break:break-all">${v ? esc(v) : '<span style="color:#94a3b8;font-weight:400">não cadastrado</span>'}${rot === 'Senha GOV' && cli.VerificacaoEtapas === 'Sim' ? ' <span class="badge badge-blue" style="font-size:11px;vertical-align:1px" title="Verificação em 2 etapas ativa: o cliente precisa passar o código"><i class="bi bi-shield-lock-fill"></i> 2 etapas</span>' : ''}</strong>
                 ${v ? `<button class="btn-copy" style="opacity:1" onclick="copiarCampo(this)" data-val="${esc(v)}" title="Copiar ${rot}"><i class="bi bi-clipboard"></i></button>` : ''}
               </div>`).join('')}
             </div>` : ''}
@@ -13316,6 +13488,9 @@ async function waAbrir(jid) {
     waJidsDoGrupo(jid).includes(jidAnterior)
   );
   const preservar = mesmaConversa ? (window._wa.msgs || []).slice() : [];
+  if (!mesmaConversa) waFecharBuscaConversa(true);
+  window._wa.rolarFim = true;          // abrindo a conversa: vai para a última mensagem
+  window._wa.novasAbaixo = 0;
   window._wa.jidAtivo = jid;
   window._wa.respondendo = null; waRenderRespondendo();
   if (window._wa.anexoPendente) waCancelarAnexo();
@@ -13351,6 +13526,7 @@ async function waAbrir(jid) {
 
 // Celular: volta da conversa para a lista de conversas (seta no topo)
 function waVoltarLista() {
+  waFecharBuscaConversa(true);
   window._wa.jidAtivo = null;
   document.body.classList.remove('wa-conv');
   const h = document.getElementById('wa-header'); if (h) h.style.display = 'none';
@@ -13381,7 +13557,13 @@ function waBolha(m) {
     corpo = m.mediaUrl ? `<video class="midia" controls src="${esc(base + m.mediaUrl)}"></video>` : `<i class="bi bi-camera-video me-1"></i>${esc(m.mediaName || 'vídeo')}`;
     if (m.body) corpo += `<div style="margin-top:3px">${waFmtTexto(m.body)}</div>`;
   } else if (m.type === 'audio') {
-    corpo = m.mediaUrl ? `<audio controls src="${esc(base + m.mediaUrl)}" style="max-width:240px"></audio>` : `<i class="bi bi-mic me-1"></i>áudio`;
+    if (m.mediaUrl) {
+      const vel = (window._wa.velAudio && m.id && window._wa.velAudio[m.id]) || 1;
+      corpo = `<div class="wa-audio"><audio controls src="${esc(base + m.mediaUrl)}" style="max-width:240px" data-audioid="${esc(String(m.id || ''))}"></audio><button class="wa-vel" title="Velocidade do áudio" onclick="waVelocidadeAudio(this)">${String(vel).replace('.', ',')}x</button></div>`;
+    } else {
+      const mt = waMetaDeRaw(m.raw);
+      corpo = `<i class="bi ${mt.ptt && !mt.fwd ? 'bi-mic' : 'bi-headphones'} me-1"></i>áudio${mt.seg != null ? ' ' + waFmtDuracao(mt.seg) : ''}`;
+    }
   } else if (m.type === 'indecifravel') {
     corpo = `<span style="font-style:italic;color:#92400e"><i class="bi bi-exclamation-triangle me-1"></i>Esta mensagem não pôde ser lida pelo sistema (falha de criptografia do WhatsApp). Confira no celular — se o celular reenviar, ela aparece aqui sozinha.</span>`;
   } else if (m.type === 'document') {
@@ -13394,7 +13576,7 @@ function waBolha(m) {
   // Em grupo, mostra em cima da bolha quem enviou (igual ao WhatsApp)
   const ehGrupo = String(m.jid || '').endsWith('@g.us');
   const remetente = (!me && ehGrupo && m.author) ? `<div style="font-size:12px;font-weight:600;color:#1f7aec;margin-bottom:2px">${esc(m.author)}</div>` : '';
-  const rodape = `<div class="hora">${me && m.author && m.author !== 'sistema' ? esc(m.author) + ' · ' : ''}${m.edited && !m.deleted ? 'Editada · ' : ''}${hora}${m.savedPath ? ' <i class="bi bi-cloud-check" title="salvo na pasta do cliente"></i>' : ''}</div>`;
+  const rodape = `<div class="hora">${me && m.author && m.author !== 'sistema' ? esc(m.author) + ' · ' : ''}${m.edited && !m.deleted ? 'Editada · ' : ''}${hora}${m.savedPath ? ' <i class="bi bi-cloud-check" title="salvo na pasta do cliente"></i>' : ''}${me && !m.deleted ? `<span class="wa-tick-slot">${waTicksHtml(m.status)}</span>` : ''}</div>`;
   const citada = m.replyBody
     ? `<div class="wa-citada"${m.replyId ? ` style="cursor:pointer" title="Ir para a mensagem respondida" onclick="waIrParaMensagem('${escJs(String(m.replyId))}')"` : ''}>${waFmtTexto(String(m.replyBody).slice(0, 140))}</div>`
     : '';
@@ -13431,6 +13613,12 @@ function waRenderThread() {
   const ocultas = window._wa.ocultas || new Set();
   const msgs = (window._wa.msgs || []).filter(m => !ocultas.has(m.id));
   if (!msgs.length) { t.innerHTML = '<div style="color:#667781;font-size:13px;margin:auto">Nenhuma mensagem.</div>'; return; }
+  // Só desce para a última mensagem se estava perto do fim (ou acabou de abrir a conversa).
+  // Se a pessoa está rolando/lendo mais acima, a tela fica parada onde está.
+  const perto = (t.scrollHeight - t.scrollTop - t.clientHeight) < 120;
+  const descer = !!window._wa.rolarFim || perto;
+  const topoAntes = t.scrollTop;
+  const audiosTocando = waGuardarAudios(t);
   let html = ''; let diaAtual = null;
   for (const m of msgs) {
     const dia = waChaveDia(m.ts);
@@ -13438,8 +13626,166 @@ function waRenderThread() {
     html += waBolha(m);
   }
   t.innerHTML = html;
-  t.scrollTop = t.scrollHeight;
+  waRestaurarAudios(t, audiosTocando);
+  if (window._wa.buscaConv && window._wa.buscaConv.termo) waAplicarDestaqueBusca();
+  if (descer) { t.scrollTop = t.scrollHeight; window._wa.novasAbaixo = 0; }
+  else t.scrollTop = topoAntes;
+  window._wa.rolarFim = false;
   waAtualizarDataFlutuante();
+  waAtualizarBotaoFim();
+}
+
+// ---- Botão "ir para a última mensagem" ----
+function waOnScrollThread() {
+  waAtualizarDataFlutuante();
+  waAtualizarBotaoFim();
+}
+function waAtualizarBotaoFim() {
+  const t = document.getElementById('wa-thread'); const b = document.getElementById('wa-ir-fim');
+  if (!t || !b) return;
+  const dist = t.scrollHeight - t.scrollTop - t.clientHeight;
+  if (dist < 120) window._wa.novasAbaixo = 0;
+  const mostrar = !!window._wa.jidAtivo && dist > 250;
+  b.style.display = mostrar ? 'flex' : 'none';
+  const comp = document.getElementById('wa-composer');
+  b.style.bottom = ((comp && comp.offsetHeight) ? comp.offsetHeight + 16 : 84) + 'px';
+  const cont = document.getElementById('wa-ir-fim-cont');
+  if (cont) { const n = window._wa.novasAbaixo || 0; cont.style.display = (mostrar && n) ? 'inline-block' : 'none'; cont.textContent = n > 99 ? '99+' : String(n); }
+}
+function waIrAoFim() {
+  const t = document.getElementById('wa-thread'); if (!t) return;
+  window._wa.novasAbaixo = 0;
+  t.scrollTo({ top: t.scrollHeight, behavior: 'smooth' });
+  setTimeout(waAtualizarBotaoFim, 400);
+}
+
+// ---- Áudio: velocidade (1x / 1,5x / 2x) e não interromper ao atualizar a conversa ----
+function waVelocidadeAudio(btn) {
+  const a = btn && btn.parentElement && btn.parentElement.querySelector('audio');
+  if (!a) return;
+  const atual = a.playbackRate || 1;
+  const nova = atual < 1.5 ? 1.5 : (atual < 2 ? 2 : 1);
+  a.playbackRate = nova;
+  btn.textContent = String(nova).replace('.', ',') + 'x';
+  const id = a.getAttribute('data-audioid');
+  if (id) (window._wa.velAudio || (window._wa.velAudio = {}))[id] = nova;
+}
+function waGuardarAudios(t) {
+  const r = {};
+  t.querySelectorAll('audio[data-audioid]').forEach(a => {
+    const id = a.getAttribute('data-audioid');
+    if (id && (a.currentTime > 0 || !a.paused)) r[id] = { tempo: a.currentTime, tocando: !a.paused };
+  });
+  return r;
+}
+function waRestaurarAudios(t, guardados) {
+  t.querySelectorAll('audio[data-audioid]').forEach(a => {
+    const id = a.getAttribute('data-audioid');
+    const vel = window._wa.velAudio && window._wa.velAudio[id];
+    if (vel) { a.playbackRate = vel; a.defaultPlaybackRate = vel; }
+    const g = guardados && guardados[id];
+    if (g) {
+      const aplicar = () => { try { a.currentTime = g.tempo; } catch (e) {} if (vel) a.playbackRate = vel; if (g.tocando) a.play().catch(() => {}); };
+      if (a.readyState >= 1) aplicar(); else a.addEventListener('loadedmetadata', aplicar, { once: true });
+    }
+  });
+}
+
+// ---- Procurar dentro da conversa aberta ----
+function waNormBusca(s) { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
+function waAbrirBuscaConversa() {
+  const bar = document.getElementById('wa-busca-conv'); if (!bar) return;
+  bar.style.display = 'flex';
+  const inp = document.getElementById('wa-busca-conv-input');
+  if (inp) { inp.focus(); inp.select(); }
+  waOnBuscaConversa();
+}
+function waFecharBuscaConversa(semRender) {
+  const bar = document.getElementById('wa-busca-conv');
+  if (bar) bar.style.display = 'none';
+  const inp = document.getElementById('wa-busca-conv-input'); if (inp) inp.value = '';
+  const tinha = !!(window._wa && window._wa.buscaConv && window._wa.buscaConv.termo);
+  if (window._wa) window._wa.buscaConv = null;
+  if (tinha && !semRender) waLimparDestaqueBusca();
+}
+function waBuscaConversaTecla(e) {
+  if (e.key === 'Escape') { e.preventDefault(); waFecharBuscaConversa(); }
+  else if (e.key === 'Enter') { e.preventDefault(); waBuscaConversaPasso(e.shiftKey ? 1 : -1); }
+}
+function waOnBuscaConversa() {
+  const inp = document.getElementById('wa-busca-conv-input');
+  const termo = (inp && inp.value || '').trim();
+  if (!termo) { window._wa.buscaConv = null; waLimparDestaqueBusca(); waAtualizarContBusca(); return; }
+  const alvo = waNormBusca(termo);
+  const ocultas = window._wa.ocultas || new Set();
+  const ids = (window._wa.msgs || [])
+    .filter(m => m.id && !m.deleted && !ocultas.has(m.id))
+    .filter(m => waNormBusca(`${m.body || ''} ${m.type === 'document' ? (m.mediaName || '') : ''}`).includes(alvo))
+    .map(m => String(m.id));
+  // Começa pela ocorrência mais recente (igual ao WhatsApp)
+  window._wa.buscaConv = { termo, ids, atual: ids.length ? ids.length - 1 : -1 };
+  waAplicarDestaqueBusca(true);
+}
+function waBuscaConversaPasso(dir) {
+  const b = window._wa.buscaConv; if (!b || !b.ids.length) return;
+  b.atual = Math.min(b.ids.length - 1, Math.max(0, b.atual + dir));
+  waAplicarDestaqueBusca(true);
+}
+function waAtualizarContBusca() {
+  const b = window._wa.buscaConv;
+  const cont = document.getElementById('wa-busca-conv-cont');
+  if (cont) cont.textContent = !b ? '' : (b.ids.length ? `${b.atual + 1} de ${b.ids.length}` : 'Nada encontrado');
+  const ant = document.getElementById('wa-busca-conv-ant'), prox = document.getElementById('wa-busca-conv-prox');
+  if (ant) ant.disabled = !b || b.atual <= 0;
+  if (prox) prox.disabled = !b || b.atual >= b.ids.length - 1;
+}
+function waLimparDestaqueBusca() {
+  const t = document.getElementById('wa-thread'); if (!t) return;
+  t.querySelectorAll('mark.wa-mark').forEach(mk => { const p = mk.parentNode; p.replaceChild(document.createTextNode(mk.textContent), mk); p.normalize(); });
+}
+// Marca o termo nas mensagens encontradas; rolar=true leva até a ocorrência atual
+function waAplicarDestaqueBusca(rolar) {
+  const t = document.getElementById('wa-thread'); const b = window._wa.buscaConv;
+  waLimparDestaqueBusca();
+  waAtualizarContBusca();
+  if (!t || !b || !b.termo || !b.ids.length) return;
+  const alvo = waNormBusca(b.termo);
+  const idsSet = new Set(b.ids);
+  const atualId = b.ids[b.atual];
+  let elAtual = null;
+  t.querySelectorAll('.wa-msg[data-msgid]').forEach(el => {
+    const id = el.getAttribute('data-msgid');
+    if (!idsSet.has(id)) return;
+    const bolha = el.querySelector('.wa-bubble'); if (!bolha) return;
+    const walker = document.createTreeWalker(bolha, NodeFilter.SHOW_TEXT, {
+      acceptNode: n => (n.parentElement && n.parentElement.closest('.hora, .wa-citada, .wa-reacao, .wa-vel')) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    });
+    const nos = []; while (walker.nextNode()) nos.push(walker.currentNode);
+    for (const no of nos) {
+      const txt = no.nodeValue;
+      const porLetra = [...txt].map(ch => waNormBusca(ch).slice(0, 1) || ch).join('');
+      const norm = porLetra.length === txt.length ? porLetra : txt.toLowerCase();
+      if (norm.length !== txt.length) continue;
+      let i = norm.indexOf(alvo); if (i < 0) continue;
+      const frag = document.createDocumentFragment(); let pos = 0;
+      while (i >= 0) {
+        if (i > pos) frag.appendChild(document.createTextNode(txt.slice(pos, i)));
+        const mk = document.createElement('mark');
+        mk.className = 'wa-mark' + (id === atualId ? ' atual' : '');
+        mk.textContent = txt.slice(i, i + alvo.length);
+        frag.appendChild(mk);
+        if (id === atualId && !elAtual) elAtual = mk;
+        pos = i + alvo.length; i = norm.indexOf(alvo, pos);
+      }
+      if (pos < txt.length) frag.appendChild(document.createTextNode(txt.slice(pos)));
+      no.parentNode.replaceChild(frag, no);
+    }
+    if (id === atualId && !elAtual) elAtual = el;
+  });
+  if (rolar) {
+    if (elAtual) elAtual.scrollIntoView({ block: 'center' });
+    else toast('Essa mensagem não está entre as carregadas nesta conversa.', 'info');
+  }
 }
 
 // Data fixada no topo, que muda conforme rola a conversa (igual ao WhatsApp)
@@ -13497,6 +13843,7 @@ async function waConfirmarEncaminhar(jid) {
   try {
     showLoading();
     await waApi('/forward', { method: 'POST', body: JSON.stringify({ toJid: jid, messageId: id }) });
+    waMarcarMinha(jid);
     toast('Mensagem encaminhada.', 'success');
   } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
@@ -13506,10 +13853,20 @@ function waOnMessage(raw) {
   const abertoJids = window._wa.jidAtivo ? waJidsDoGrupo(window._wa.jidAtivo) : [];
   const noGrupoAberto = abertoJids.includes(m.jid);
   let c = window._wa.chats.find(x => x.jid === m.jid);
-  const resumo = m.type === 'indecifravel' ? '⚠️ Mensagem não lida pelo sistema — confira no celular'
-    : (m.type === 'text' || m.type === 'other') ? m.body : `[${m.type}] ${m.body || m.mediaName || ''}`.trim();
-  if (c) { c.last_message = resumo; c.last_ts = m.ts; if (m.phone && !c.phone) c.phone = m.phone; if (m.name && !c.name) c.name = m.name; if (!m.fromMe && !noGrupoAberto) c.unread = (c.unread || 0) + 1; }
-  else { window._wa.chats.push({ jid: m.jid, name: m.name || null, phone: m.phone, last_message: resumo, last_ts: m.ts, unread: (m.fromMe || noGrupoAberto) ? 0 : 1 }); }
+  // Resumo da última mensagem (o servidor confirma depois pelo evento 'chat-preview')
+  const meta = waMetaDeRaw(m.raw);
+  if (m.type === 'document' && m.mediaName) meta.nome = m.mediaName;
+  const ultima = {
+    last_message: m.type === 'indecifravel' ? '⚠️ Mensagem não lida pelo sistema — confira no celular' : (m.body || ''),
+    last_ts: m.ts, last_type: m.type || 'text', last_meta: meta, last_from_me: m.fromMe ? 1 : 0,
+    last_status: m.status, last_deleted: 0, last_id: m.id,
+  };
+  if (m.fromMe && m.author && m.author !== 'sistema' && m.author === window._wa.meuNome) waMarcarMinha(m.jid);
+  if (c) {
+    if ((m.ts || 0) >= (c.last_ts || 0)) Object.assign(c, ultima);
+    if (m.phone && !c.phone) c.phone = m.phone; if (m.name && !c.name) c.name = m.name; if (!m.fromMe && !noGrupoAberto) c.unread = (c.unread || 0) + 1;
+  }
+  else { window._wa.chats.push({ jid: m.jid, name: m.name || null, phone: m.phone, ...ultima, unread: (m.fromMe || noGrupoAberto) ? 0 : 1 }); }
   window._wa.chats.sort((a, b) => (b.last_ts || 0) - (a.last_ts || 0));
   waRenderLista();
   if (noGrupoAberto) {
@@ -13524,8 +13881,13 @@ function waOnMessage(raw) {
       if (m.mediaName) existente.mediaName = m.mediaName;
       if (m.savedPath) existente.savedPath = m.savedPath;
       if (m.reaction) existente.reaction = m.reaction;
+      if (m.status != null && Number(m.status) > Number(existente.status || 0)) existente.status = m.status;
+      if (!existente.raw && m.raw) existente.raw = m.raw;
       waRenderThread();
     } else {
+      const t = document.getElementById('wa-thread');
+      const longe = t && (t.scrollHeight - t.scrollTop - t.clientHeight) >= 120;
+      if (longe && !m.fromMe) window._wa.novasAbaixo = (window._wa.novasAbaixo || 0) + 1;
       msgs.push(m); waRenderThread();
       if (!m.fromMe) { const cc = window._wa.chats.find(x => x.jid === m.jid); if (cc) cc.unread = 0; waApi('/messages?jid=' + encodeURIComponent(m.jid)).catch(() => {}); }
     }
@@ -13607,9 +13969,28 @@ function waOnMessageUpdate(d) {
   if (d.hidden) { (window._wa.ocultas || (window._wa.ocultas = new Set())).add(d.id); waRenderThread(); return; }
   const msg = waMsgPorId(d.id);
   if (!msg) return;
+  // Só mudou o tique: troca só o ícone (não redesenha a conversa — não interrompe áudio/vídeo)
+  if (d.status != null && d.deleted === undefined && d.body == null) {
+    if (Number(d.status) <= Number(msg.status || 0) && msg.status != null) return;
+    msg.status = Number(d.status);
+    const t = document.getElementById('wa-thread');
+    const el = t && [...t.querySelectorAll('.wa-msg[data-msgid]')].find(x => x.getAttribute('data-msgid') === String(d.id));
+    const slot = el && el.querySelector('.wa-tick-slot');
+    if (slot) slot.innerHTML = waTicksHtml(msg.status);
+    return;
+  }
   if (d.deleted) msg.deleted = true;
   if (d.body != null) { msg.body = d.body; msg.edited = d.edited || Math.floor(Date.now() / 1000); }
   waRenderThread();
+}
+// Servidor avisou que o resumo da última mensagem de uma conversa mudou
+function waOnChatPreview(p) {
+  if (!p || !p.jid) return;
+  const c = (window._wa.chats || []).find(x => x.jid === p.jid);
+  if (!c) return;
+  WA_CAMPOS_ULTIMA.forEach(k => { if (k in p) c[k] = p[k]; });
+  window._wa.chats.sort((a, b) => (b.last_ts || 0) - (a.last_ts || 0));
+  waAgendarRenderLista();
 }
 
 function _waModalSimples(html) {
@@ -13935,6 +14316,12 @@ async function waAtualizarConversaAtiva() {
         if (m.mediaName) existente.mediaName = m.mediaName;
         if (m.savedPath) existente.savedPath = m.savedPath;
         if (m.reaction != null) existente.reaction = m.reaction;
+        if (m.status != null && Number(m.status) > Number(existente.status || 0)) {
+          existente.status = m.status;
+          const t = document.getElementById('wa-thread');
+          const el = t && [...t.querySelectorAll('.wa-msg[data-msgid]')].find(x => x.getAttribute('data-msgid') === String(existente.id));
+          const slot = el && el.querySelector('.wa-tick-slot'); if (slot) slot.innerHTML = waTicksHtml(existente.status);
+        }
       } else { msgs.push(m); novas++; }
     }
     if (novas > 0) {
@@ -13950,7 +14337,7 @@ async function waPollChats() {
   try {
     const r = await waApi('/chats');
     const novos = r.chats || [];
-    const sig = arr => (arr || []).map(c => `${c.jid}:${c.last_ts || 0}:${c.unread || 0}:${c.last_message || ''}`).join('|');
+    const sig = arr => (arr || []).map(c => `${c.jid}:${c.last_ts || 0}:${c.unread || 0}:${c.last_message || ''}:${c.last_status == null ? '' : c.last_status}:${c.last_deleted || 0}:${typeof c.last_meta === 'string' ? c.last_meta : JSON.stringify(c.last_meta || '')}`).join('|');
     if (sig(novos) !== sig(window._wa.chats)) {
       window._wa.chats = novos;
       waRenderLista();
@@ -14068,7 +14455,7 @@ async function waEnviar() {
   const texto = (waDevePrefixarOperador() ? waPrefixoOperador() : '') + txt;
   try {
     const r = await waApi('/send', { method: 'POST', body: JSON.stringify({ jid: window._wa.jidAtivo, text: texto, quotedId }) });
-    if (r && r.message) { waRegistrarEnviada(r.message); waOnMessage(r.message); }  // mostra imediatamente (deduplicado com o eco)
+    if (r && r.message) { if (r.message.author) window._wa.meuNome = r.message.author; waMarcarMinha(window._wa.jidAtivo); waRegistrarEnviada(r.message); waOnMessage(r.message); }  // mostra imediatamente (deduplicado com o eco)
   } catch (e) { toast(e.message, 'error'); input.value = txt; waAutoGrow(input); }
 }
 
@@ -14241,7 +14628,7 @@ async function waEnviarArquivoDireto(file, nomePadrao) {
     showLoading();
     const dataBase64 = await waFileParaBase64(file);
     const r = await waApi('/send-media', { method: 'POST', body: JSON.stringify({ jid: window._wa.jidAtivo, filename: nome, mimetype: file.type || 'application/octet-stream', dataBase64, caption: captionFinal }) });
-    if (r && r.message) { waRegistrarEnviada(r.message); waOnMessage(r.message); }
+    if (r && r.message) { if (r.message.author) window._wa.meuNome = r.message.author; waMarcarMinha(window._wa.jidAtivo); waRegistrarEnviada(r.message); waOnMessage(r.message); }
     const inp = document.getElementById('wa-input'); if (inp) { inp.value = ''; waAutoGrow(inp); }
   } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
@@ -14391,7 +14778,7 @@ async function salvarMensagensWhatsApp() {
 // ============================================================
 // NOTIFICAÇÕES
 // ============================================================
-const STATUS_NOTIFICAR_PARADO = ['Parado', 'Aguardando Documentos', 'Aguardando Assinatura', 'Aguardando Protocolo (email)'];
+const STATUS_NOTIFICAR_PARADO = ['Parado', 'Aguardando Documentos', 'A Protocolar', 'Aguardando Assinatura', 'Aguardando Protocolo (email)'];
 
 function getUltimaAlteracaoStatusISO(p) {
   try {
@@ -16610,14 +16997,31 @@ async function onOrcClienteChange(value) {
   if (!panel) return;
   if (!clienteId) { panel.style.display = 'none'; panel.innerHTML = ''; return; }
   try {
-    const armas = (await App.getArmas()).filter(a => String(a.ClienteId) === String(clienteId));
+    const [todasArmas, docsTodos, clientesTodos] = await Promise.all([App.getArmas(), App.getDocumentos().catch(() => []), App.getClientes()]);
+    const armas = todasArmas.filter(a => String(a.ClienteId) === String(clienteId));
     if (!armas.length) { panel.style.display = 'none'; return; }
+    const clienteArm = clientesTodos.find(c => String(c.id) === String(clienteId)) || {};
+    const crafsCli = (docsTodos || []).filter(d => d.TipoDocumento === 'CRAF' && String(d.ClienteId) === String(clienteId));
+    // Vencimento do CRAF de cada arma (mesma regra da tela Renovação de CRAFs)
+    const vencCraf = (a) => {
+      const v = vencimentoCRAFArma(a, clienteArm, crafsCli.filter(d => String(d.ArmaVinculadaId) === String(a.id)));
+      if (!v.data) return `<span style="color:var(--text-muted)" title="${esc(v.motivo || 'Sem validade do CRAF cadastrada')}">—</span>`;
+      const st = validadeStatus(v.data);
+      const dias = daysBetween(v.data);
+      const sufixo = dias == null ? '' : (dias < 0 ? ' · vencido' : (dias <= CONFIG.diasAlertaVencimento ? ` · ${dias}d` : ''));
+      return `<span class="badge ${st.cls}" title="${v.origem === 'aniversario' ? 'Pela regra do mês de aniversário (CRAF antigo)' : 'Validade do CRAF cadastrado'}">${fmtDate(v.data)}${sufixo}</span>${v.origem === 'aniversario' ? ' <span style="font-size:10px;color:var(--text-muted)">(aniv.)</span>' : ''}`;
+    };
+    armas.sort((x, y) => {
+      const dx = vencimentoCRAFArma(x, clienteArm, crafsCli.filter(d => String(d.ArmaVinculadaId) === String(x.id))).data || '9999';
+      const dy = vencimentoCRAFArma(y, clienteArm, crafsCli.filter(d => String(d.ArmaVinculadaId) === String(y.id))).data || '9999';
+      return dx.localeCompare(dy);
+    });
     panel.style.display = '';
     panel.innerHTML = `<div class="card">
       <div class="card-header"><h3><i class="bi bi-shield-fill me-2"></i>Armas do Cliente</h3></div>
       <div class="card-body" style="padding:0">
         <table style="width:100%;font-size:12px">
-          <thead><tr><th style="padding:8px 12px">Marca / Modelo</th><th>Calibre</th><th>Espécie</th><th>Atividade</th><th>Nº Série</th></tr></thead>
+          <thead><tr><th style="padding:8px 12px">Marca / Modelo</th><th>Calibre</th><th>Espécie</th><th>Atividade</th><th>Nº Série</th><th>Venc. CRAF</th></tr></thead>
           <tbody>
             ${armas.map(a => `<tr>
               <td style="padding:8px 12px;font-weight:600">${esc(a.Marca||'')} ${esc(a.Modelo||'')}</td>
@@ -16625,6 +17029,7 @@ async function onOrcClienteChange(value) {
               <td>${esc(a.Especie||'—')}</td>
               <td>${esc(a.AtividadeCadastrada||'—')}</td>
               <td style="color:var(--text-muted)">${esc(a.NumeroSerie||'—')}</td>
+              <td style="white-space:nowrap">${vencCraf(a)}</td>
             </tr>`).join('')}
           </tbody>
         </table>
@@ -16654,6 +17059,25 @@ function subtotalOrcItem(tipo, qtd, valorUnit) {
   let t = 0;
   for (let i = 0; i < q; i++) t += valorOrcPosicao(tipo, i, valorUnit);
   return Math.round(t * 100) / 100;
+}
+// "1x R$ 450,00 + 2x R$ 300,00" (agrupa as unidades de mesmo valor). Sem regra: "3x R$ 100,00".
+function detalheQtdOrcItem(tipo, qtd, valorUnit, fmt) {
+  const q = Math.max(1, parseInt(qtd) || 1);
+  const f = fmt || fmtMoeda;
+  const grupos = [];
+  for (let i = 0; i < q; i++) {
+    const v = valorOrcPosicao(tipo, i, valorUnit);
+    const g = grupos[grupos.length - 1];
+    if (g && Math.abs(g.v - v) < 0.005) g.n++; else grupos.push({ v, n: 1 });
+  }
+  return grupos.map(g => `${g.n}x ${f(g.v)}`).join(' + ');
+}
+// Valor à vista com 5%: o desconto vale sobre o valor dos serviços (antes do crédito em haver)
+// e só depois o crédito é abatido. Ex.: serviços R$ 1.000, crédito R$ 200 -> 950 − 200 = R$ 750.
+function valorAvistaComCredito(totalAposCredito, credito) {
+  const c = Math.max(0, Number(credito) || 0);
+  const bruto = Math.max(0, Number(totalAposCredito) || 0) + c;
+  return Math.max(0, Math.round((bruto * 0.95 - c) * 100) / 100);
 }
 function textoRegraValorOrc(tipo, valorUnit) {
   if (regraValorCRAF(tipo)) return '1ª R$ 450,00 + R$ 300,00 por adicional';
@@ -16715,7 +17139,7 @@ function atualizarOrcamento() {
     if (creditoRow)  creditoRow.style.display = credito > 0 ? 'flex' : 'none';
     if (creditoValEl) creditoValEl.textContent = '− ' + fmtMoeda(credito);
     if (totalVal)    totalVal.textContent   = fmtMoeda(totalComDesc);
-    if (avistaVal)   avistaVal.textContent  = fmtMoeda(totalComDesc * 0.95);
+    if (avistaVal)   avistaVal.textContent  = fmtMoeda(valorAvistaComCredito(totalComDesc, credito));
   } else {
     if (totalDiv) totalDiv.style.display = 'none';
   }
@@ -16731,16 +17155,15 @@ function atualizarOrcamento() {
   if (linhas.length > 0 && celularLimpo) {
     const brl = v => v.toLocaleString('pt-BR', { style:'currency', currency:'BRL' });
     const itensStr = linhas.map(l => {
-      const unStr  = brl(l.valor);
       const subStr = brl(l.subtotal);
-      return l.qtd > 1 ? `• ${l.tipo} (${l.qtd}x ${unStr}): ${subStr}` : `• ${l.tipo}: ${subStr}`;
+      return l.qtd > 1 ? `• ${l.tipo} (${detalheQtdOrcItem(l.tipo, l.qtd, l.valor, brl)}): ${subStr}` : `• ${l.tipo}: ${subStr}`;
     }).join('\n');
     const descontoStr = (desconto > 0 ? `\nDesconto: − ${brl(desconto)}` : '') + (credito > 0 ? `\nCrédito em haver: − ${brl(credito)}` : '');
     const msg = (MENSAGEM_ORCAMENTO.texto || MENSAGEM_ORCAMENTO_PADRAO)
       .replace(/\{itens\}/g, itensStr)
       .replace(/\{desconto\}/g, descontoStr)
       .replace(/\{total\}/g, brl(totalComDesc))
-      .replace(/\{avista\}/g, brl(totalComDesc * 0.95));
+      .replace(/\{avista\}/g, brl(valorAvistaComCredito(totalComDesc, credito)));
     window._orcWa = { celular: celularLimpo, msg };
     [waBtn, document.getElementById('orc-vermsg-btn')].forEach(b => { if (b) { b.style.pointerEvents = ''; b.style.opacity = '1'; } });
   } else {
@@ -16875,11 +17298,22 @@ function getPagTotal(pfx) {
   return base;
 }
 
+// Crédito em haver abatido no pagamento (Novo Orçamento ou modal de pagamento)
+function getPagCredito(pfx) {
+  if (pfx === 'orc') return window._orcCreditoAplicado || 0;
+  const credChk = document.getElementById(`${pfx}-credito-chk`);
+  if (!credChk || !credChk.checked) return 0;
+  const base = (window._pagTotais && window._pagTotais[pfx]) || 0;
+  const disp = (window._pagCredito && window._pagCredito[pfx]) || 0;
+  const cred = Math.max(0, parseFloat(document.getElementById(`${pfx}-credito-valor`)?.value) || 0);
+  return Math.min(cred, disp, base);
+}
+
 function recalcPagOrc(pfx) {
   const total = getPagTotal(pfx);
   const desc5 = document.getElementById(`${pfx}-desc5`)?.checked;
   const info = document.getElementById(`${pfx}-desc5-info`);
-  if (info) info.textContent = desc5 ? `Valor à vista com 5% de desconto: ${fmtMoeda(total * 0.95)}` : '';
+  if (info) info.textContent = desc5 ? `Valor à vista com 5% de desconto: ${fmtMoeda(valorAvistaComCredito(total, getPagCredito(pfx)))}` : '';
   const entradaChk = document.getElementById(`${pfx}-entrada-chk`)?.checked;
   const entrada = entradaChk ? (parseFloat(document.getElementById(`${pfx}-entrada-val`)?.value) || 0) : 0;
   const vezes = parseInt(document.getElementById(`${pfx}-vezes`)?.value || '0');
@@ -16912,7 +17346,7 @@ function coletarPagamentoOrc(pfx, total) {
     return {
       modalidade: 'avista',
       desconto5,
-      valorPago: Math.round(total * (desconto5 ? 0.95 : 1) * 100) / 100,
+      valorPago: desconto5 ? valorAvistaComCredito(total, getPagCredito(pfx)) : Math.round(total * 100) / 100,
       dataPagamento: document.getElementById(`${pfx}-data`)?.value || null,
       formaPagamento: document.getElementById(`${pfx}-forma`)?.value || null,
       banco: document.getElementById(`${pfx}-banco`)?.value || null,
@@ -21322,8 +21756,8 @@ async function renderPerfilHabitualidades(cliente, armasCli) {
     <div class="card" style="margin-bottom:14px"><div class="card-body" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
       <div style="flex:1;min-width:260px;font-size:13px">
         <div><strong>Nível ${esc(nivel)}</strong> — exige, em cada período de 12 meses, <strong>${esc(meta.texto)}</strong> com arma de cada grupo do acervo.</div>
-        <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Treinos e competições contam como habitualidade; 1 por dia em cada grupo. Os períodos contam a partir de 22/12/2023 (ou da aquisição da arma mais antiga do grupo, se for depois). ${regs.length} registro(s) importado(s)${doc.atualizadoEm ? ` · última importação em ${fmtDate(String(doc.atualizadoEm).slice(0, 10))}${doc.atualizadoPor ? ' por ' + esc(doc.atualizadoPor) : ''}` : ''}.</div>
-        ${arquivos.length ? `<div style="font-size:12px;margin-top:4px">${arquivos.map(a => `<a href="${esc(a.webUrl || '#')}" target="_blank" rel="noopener" style="margin-right:10px"><i class="bi bi-file-earmark-pdf"></i> ${esc(a.nome)}</a>`).join('')}</div>` : ''}
+        <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Treinos e competições contam como habitualidade; 1 por dia em cada grupo. Os períodos contam a partir de 22/12/2023 (ou da aquisição da arma mais antiga do grupo, se for depois). ${regs.length} registro(s) importado(s)${doc.atualizadoEm ? ` · última importação em ${fmtDate(String(doc.atualizadoEm).slice(0, 10))}${doc.atualizadoPor ? ' por ' + esc(doc.atualizadoPor) : ''}${(() => { const em = arquivos.map(a => normISO(a.emissao || '')).filter(Boolean).sort().pop(); return em ? ` · <strong style="color:#1f2937">arquivo emitido em ${fmtDate(em)}</strong>` : ''; })()}` : ''}.</div>
+        ${arquivos.length ? `<div style="font-size:12px;margin-top:4px">${arquivos.map(a => `<a href="${esc(a.webUrl || '#')}" target="_blank" rel="noopener" style="margin-right:10px"><i class="bi bi-file-earmark-pdf"></i> ${esc(a.nome)}${a.emissao ? ` <span style="color:var(--text-muted)">(emitido em ${fmtDate(normISO(a.emissao))})</span>` : ''}</a>`).join('')}</div>` : ''}
       </div>
       ${CONFIG.waGatewayUrl ? `<button class="btn btn-primary btn-sm" onclick="importarHabitualidades('${escJs(String(cliente.id))}')"><i class="bi bi-cloud-download"></i> Importar Habitualidades</button>` : ''}
     </div></div>
