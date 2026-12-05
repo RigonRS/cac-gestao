@@ -429,3 +429,6 @@ select { cursor: pointer; }
 /* card com o nome do cliente um pouco mais escuro */
 .perfil-vip .profile-header { background: #f1e9d6; }
 .card.card-vip { border: 2px solid var(--vip); }
+
+/* Botão "Agendar Avaliações" no topo: só o ícone em telas pequenas */
+@media (max-width: 640px) { .btn-ag-txt { display: none; } }

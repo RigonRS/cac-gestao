@@ -597,6 +597,7 @@ async function renderPage() {
       case 'pagamentos-extras':        await renderPagamentosExtras(); break;
       case 'prazos-processos':         await renderPrazosProcessos(); break;
       case 'registro-movimentacoes':   await renderRegistroMovimentacoes(); break;
+      case 'avaliacoes':           await renderAvaliacoes(); break;
       case 'acessos-portal':           await renderRegistroAcessosPortal(); break;
       case 'orcamentos':           await renderOrcamentos(); break;
       case 'configuracoes':        await renderConfiguracoes(); break;
@@ -2388,7 +2389,8 @@ async function renderClientePerfil(id, tab = 'dados') {
         <button class="btn btn-outline btn-sm" onclick="navigate('clientes/editar',{id:'${id}'})"><i class="bi bi-pencil"></i> Editar</button>
         ${!inativo ? `
         <button class="btn btn-primary btn-sm" onclick="navigate('processos/novo',{clienteId:'${id}'})"><i class="bi bi-plus-lg"></i> Novo Processo</button>
-        <button class="btn btn-sm" style="background:#f97316;color:#fff;border:1px solid #ea580c" onclick="novoOrcamentoComVerificacao('${id}')"><i class="bi bi-calculator"></i> Novo Orçamento</button>` : ''}
+        <button class="btn btn-sm" style="background:#f97316;color:#fff;border:1px solid #ea580c" onclick="novoOrcamentoComVerificacao('${id}')"><i class="bi bi-calculator"></i> Novo Orçamento</button>
+        ${CONFIG.waGatewayUrl ? `<button class="btn btn-sm" style="background:#b45309;color:#fff;border:none" onclick="abrirAgendarAvaliacoes('${id}')" title="Agendar avaliação psicológica ou teste de tiro"><i class="bi bi-calendar-check"></i> Agendar Avaliação</button>` : ''}` : ''}
         ${isAdminUser() ? `<button class="btn btn-sm" style="background:${portalBloqueado?'#16a34a':'#f59e0b'};color:#fff;border:none" onclick="${portalBloqueado?`desbloquearPortalCliente('${id}')`:`abrirModalBloquearPortal('${id}')`}"><i class="bi bi-shield-lock"></i> ${portalBloqueado?'Desbloquear Portal':'Bloquear Portal'}</button>` : ''}
         ${isAdminUser() ? `<button class="btn btn-sm" style="background:${inativo?'#16a34a':'#dc2626'};color:#fff;border:none" onclick="${inativo?`ativarCliente('${id}')`:`inativarCliente('${id}')`}"><i class="bi bi-${inativo?'person-check':'person-x'}"></i> ${inativo?'Ativar Cliente':'Inativar Cliente'}</button>` : ''}
       </div>
@@ -3301,7 +3303,9 @@ function renderPerfilDocumentos(docs, clienteId, cliente, processos = [], armas 
         ${testesTiro.length
           ? testesTiro.map(t => row(`Validade Teste de Tiro${t.tipo ? ' — ' + esc(t.tipo) : ''}`, t.data ? fmtDate(t.data) : '')).join('')
           : row('Validade Teste de Tiro', '')}
+        <div data-ag-perfil="${esc(String(clienteId))}" style="display:contents"></div>
       </div></div>
+      ${(() => { setTimeout(() => agPreencherPerfil(clienteId), 0); return ''; })()}
     </div>
     <div class="toolbar">
       <span style="font-size:13px;color:var(--text-muted)">${docs.length} documento(s)</span>
@@ -12758,6 +12762,7 @@ function waConectar() {
     socket.on('message-update', d => waOnMessageUpdate(d));
     socket.on('chat-preview', p => waOnChatPreview(p));
     socket.on('call', d => waOnChamada(d));
+    socket.on('agenda', d => agOnEvento(d));
     socket.on('presence', d => waOnPresenca(d));
     // Conversa marcada como resolvida por algum atendente (só registra; não muda a lista de chats).
     socket.on('resolved', () => {});
@@ -19684,6 +19689,13 @@ async function iniciarApp() {
     const un = document.getElementById('user-name');
     if (un) { un.style.cursor = 'pointer'; un.title = 'Ver operadores online'; un.onclick = abrirOperadoresOnline; un.parentElement.style.cursor = 'pointer'; }
   }
+  // Agenda de avaliações (psicóloga / instrutor): todos os usuários, se o gateway estiver configurado
+  if (CONFIG.waGatewayUrl) {
+    const navAv = document.getElementById('nav-avaliacoes');
+    if (navAv) navAv.style.display = '';
+    const btnAg = document.getElementById('btn-agendar-avaliacoes');
+    if (btnAg) btnAg.style.display = '';
+  }
   if (isExtrasUser() && CONFIG.waGatewayUrl) {
     const navWa = document.getElementById('nav-whatsapp');
     if (navWa) navWa.style.display = '';
@@ -22344,4 +22356,418 @@ async function _habConfirmarImport() {
     window._habImport = null;
     renderPage();
   } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
+}
+
+// ============================================================
+// AGENDA DE AVALIAÇÕES (Avaliação Psicológica / Teste de Tiro)
+// As vagas são abertas pela psicóloga e pelo instrutor nas páginas externas
+// (agenda.prbelico.com.br/psicologa e /instrutor). Aqui a equipe agenda os clientes,
+// vê os agendamentos, desmarca e acompanha o histórico. Os dados ficam no gateway.
+// ============================================================
+const AGENDA_URL_PUBLICA = (typeof CONFIG !== 'undefined' && CONFIG.agendaUrl) || 'https://agenda.prbelico.com.br';
+const AG_NOME = { psicologa: 'Avaliação Psicológica', instrutor: 'Teste de Tiro' };
+const AG_PROFISSIONAL = { psicologa: 'Psicóloga', instrutor: 'Instrutor de Tiro' };
+const AG_FINALIDADES = ['Aquisição', 'Concessão de CR', 'Renovação de CRAF', 'Transferência'];
+const AG_ARMAS = ['Carabina/Fuzil/Rifle', 'Espingarda', 'Pistola', 'Revólver'];
+function agDisponivel() { return !!(typeof CONFIG !== 'undefined' && CONFIG.waGatewayUrl); }
+function agFmtQuando(a) { return `${fmtDate(a.data)} às ${a.hora}`; }
+function agFmtCpf(c) { const d = String(c || '').replace(/\D/g, ''); return d.length === 11 ? `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}` : (c || '—'); }
+function agFmtTs(ms) { if (!ms) return ''; const d = new Date(Number(ms)); return d.toLocaleDateString('pt-BR') + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); }
+
+// Tipo de arma do teste de tiro a partir da espécie cadastrada da arma
+function agTipoTesteDaArma(a) {
+  const e = String((a && a.Especie) || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  if (/pistola/.test(e)) return 'Pistola';
+  if (/revolver/.test(e)) return 'Revólver';
+  if (/espingarda/.test(e)) return 'Espingarda';
+  if (/carabina|fuzil|rifle/.test(e)) return 'Carabina/Fuzil/Rifle';
+  return null;
+}
+// Tipos de arma que o cliente tem no acervo (sem as furtadas/extraviadas)
+function agTiposNoAcervo(armas, clienteId) {
+  const s = new Set();
+  (armas || []).filter(a => String(a.ClienteId) === String(clienteId) && !armaForaDeUso(a)).forEach(a => { const t = agTipoTesteDaArma(a); if (t) s.add(t); });
+  return s;
+}
+
+// ---------- Botão "Agendar Avaliações" ----------
+function abrirAgendarAvaliacoes(clienteId) {
+  if (!agDisponivel()) { toast('O servidor do WhatsApp não está configurado.', 'error'); return; }
+  document.getElementById('modal-ag-escolha')?.remove();
+  const m = document.createElement('div');
+  m.id = 'modal-ag-escolha';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  m.innerHTML = `<div style="background:#fff;border-radius:14px;padding:24px;max-width:460px;width:100%;box-shadow:0 20px 60px rgba(0,0,0,.25)">
+    <h3 style="margin:0 0 16px;font-size:17px;text-align:center">Qual avaliação deseja agendar?</h3>
+    <div style="display:grid;gap:10px">
+      <button class="btn btn-primary" style="padding:14px;font-size:15px" onclick="document.getElementById('modal-ag-escolha').remove();agAbrirAgendamento('psicologa','${escJs(clienteId || '')}')"><i class="bi bi-person-heart me-1"></i> Avaliação Psicológica</button>
+      <button class="btn" style="padding:14px;font-size:15px;background:#b45309;color:#fff;border:none" onclick="document.getElementById('modal-ag-escolha').remove();agAbrirAgendamento('instrutor','${escJs(clienteId || '')}')"><i class="bi bi-bullseye me-1"></i> Teste de Tiro</button>
+      <button class="btn btn-outline" onclick="document.getElementById('modal-ag-escolha').remove()">Cancelar</button>
+    </div></div>`;
+  m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+  document.body.appendChild(m);
+}
+
+async function agAbrirAgendamento(papel, clienteId) {
+  showLoading();
+  try {
+    const [clientes, rv] = await Promise.all([App.getClientes(), waApi(`/agenda/gestao/vagas?papel=${papel}`)]);
+    const ativos = (clientes || []).filter(c => !isClienteInativo(c));
+    const cliente = clienteId ? ativos.find(c => String(c.id) === String(clienteId)) || null : null;
+    window._ag = { papel, clientes: ativos, cliente, vagas: rv.vagas || [], vagaId: null };
+    document.getElementById('modal-ag')?.remove();
+    const m = document.createElement('div');
+    m.id = 'modal-ag';
+    m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+    m.innerHTML = `<div style="background:#fff;border-radius:14px;padding:22px;max-width:640px;width:100%;max-height:88vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.25)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+        <h3 style="margin:0;font-size:17px"><i class="bi bi-calendar-check me-2" style="color:var(--accent)"></i>Agendar ${esc(AG_NOME[papel])}</h3>
+        <button onclick="document.getElementById('modal-ag').remove()" style="background:none;border:none;cursor:pointer;font-size:22px;color:#666;line-height:1">×</button>
+      </div>
+      <div id="ag-cliente-box"></div>
+      <div style="font-weight:600;font-size:13px;margin:14px 0 6px">Vagas abertas ${papel === 'psicologa' ? 'pela psicóloga' : 'pelo instrutor de tiro'}</div>
+      <div id="ag-vagas-box"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+        <button class="btn btn-outline btn-sm" onclick="document.getElementById('modal-ag').remove()">Cancelar</button>
+        <button class="btn btn-primary btn-sm" id="ag-btn-agendar" style="display:none" onclick="agClicarAgendar()"><i class="bi bi-check2-circle me-1"></i>Agendar</button>
+      </div></div>`;
+    m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+    document.body.appendChild(m);
+    agRenderCliente();
+    agRenderVagas();
+  } catch (e) { toast('Não foi possível carregar as vagas: ' + e.message, 'error'); } finally { hideLoading(); }
+}
+function agRenderCliente() {
+  const box = document.getElementById('ag-cliente-box'); const ctx = window._ag;
+  if (!box || !ctx) return;
+  if (ctx.cliente) {
+    const c = ctx.cliente;
+    box.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;background:#f1f5f9;border-radius:8px;padding:10px 12px">
+      <div><div style="font-weight:700">${esc(c.Title || '')}</div><div style="font-size:12px;color:var(--text-muted)">CPF ${esc(agFmtCpf(c.CPF))}${ctx.papel === 'instrutor' ? ` · CR ${esc(c.NumeroCR || '—')}` : ''}</div></div>
+      <button class="btn btn-outline btn-sm" onclick="window._ag.cliente=null;agRenderCliente();agAtualizarBotao()">Trocar</button></div>`;
+  } else {
+    box.innerHTML = `<label style="font-size:13px;font-weight:600">Cliente</label>
+      <input id="ag-cli-busca" placeholder="Digite o nome ou o CPF do cliente..." autocomplete="off" oninput="agBuscarCliente(this.value)" style="width:100%" />
+      <div id="ag-cli-res" style="margin-top:6px"></div>`;
+    setTimeout(() => document.getElementById('ag-cli-busca')?.focus(), 30);
+  }
+}
+function agBuscarCliente(txt) {
+  const res = document.getElementById('ag-cli-res'); const ctx = window._ag;
+  if (!res || !ctx) return;
+  const t = String(txt || '').trim();
+  if (t.length < 2) { res.innerHTML = ''; return; }
+  const dig = t.replace(/\D/g, '');
+  const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const nt = norm(t);
+  const achados = ctx.clientes.filter(c => (dig.length >= 3 && String(c.CPF || '').replace(/\D/g, '').includes(dig)) || norm(c.Title).includes(nt)).slice(0, 8);
+  res.innerHTML = achados.length
+    ? achados.map(c => `<button class="btn btn-outline btn-sm" style="display:block;width:100%;text-align:left;margin-bottom:4px" onclick="agEscolherCliente('${escJs(String(c.id))}')"><strong>${esc(c.Title || '')}</strong> <span style="color:var(--text-muted);font-size:12px">· CPF ${esc(agFmtCpf(c.CPF))}</span></button>`).join('')
+    : '<div style="font-size:12px;color:var(--text-muted)">Nenhum cliente encontrado.</div>';
+}
+function agEscolherCliente(id) {
+  const ctx = window._ag; if (!ctx) return;
+  ctx.cliente = ctx.clientes.find(c => String(c.id) === String(id)) || null;
+  agRenderCliente(); agAtualizarBotao();
+}
+function agRenderVagas() {
+  const box = document.getElementById('ag-vagas-box'); const ctx = window._ag;
+  if (!box || !ctx) return;
+  if (!ctx.vagas.length) { box.innerHTML = `<div class="empty-state" style="padding:20px"><i class="bi bi-calendar-x"></i><p>Não há vagas abertas no momento. Peça ${ctx.papel === 'psicologa' ? 'à psicóloga' : 'ao instrutor'} para abrir vagas.</p></div>`; return; }
+  const porDia = {};
+  ctx.vagas.forEach(v => (porDia[v.data] = porDia[v.data] || []).push(v));
+  const sem = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
+  box.innerHTML = Object.keys(porDia).sort().map(d => {
+    const [y, mo, dd] = d.split('-').map(Number);
+    const nomeDia = sem[new Date(y, mo - 1, dd).getDay()];
+    return `<div style="margin-bottom:10px"><div style="font-size:12.5px;font-weight:700;color:var(--text-muted);margin-bottom:4px">${fmtDate(d)} · ${nomeDia}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">${porDia[d].map(v => {
+        const sel = String(ctx.vagaId) === String(v.id);
+        return `<button class="btn btn-sm ${sel ? 'btn-primary' : 'btn-outline'}" onclick="agEscolherVaga(${v.id})" title="${v.livres} vaga(s) livre(s)">${esc(v.hora)} <span style="font-size:11px;opacity:.8">· ${v.livres} livre${v.livres > 1 ? 's' : ''}</span></button>`;
+      }).join('')}</div></div>`;
+  }).join('');
+}
+function agEscolherVaga(id) { const ctx = window._ag; if (!ctx) return; ctx.vagaId = id; agRenderVagas(); agAtualizarBotao(); }
+function agAtualizarBotao() {
+  const b = document.getElementById('ag-btn-agendar'); const ctx = window._ag;
+  if (b && ctx) b.style.display = ctx.vagaId ? '' : 'none';
+}
+async function agClicarAgendar() {
+  const ctx = window._ag; if (!ctx) return;
+  if (!ctx.cliente) { toast('Escolha o cliente.', 'warning'); return; }
+  if (!ctx.vagaId) { toast('Escolha o dia e o horário.', 'warning'); return; }
+  if (ctx.papel === 'instrutor') { await agDadosTesteTiro(); return; }
+  await agEnviarAgendamento({});
+}
+
+// Popup do teste de tiro: finalidade + até 4 tipos de arma
+async function agDadosTesteTiro() {
+  const ctx = window._ag;
+  showLoading();
+  let armas = [];
+  try { armas = await App.getArmas(); } catch (e) {} finally { hideLoading(); }
+  ctx.tiposAcervo = agTiposNoAcervo(armas, ctx.cliente.id);
+  document.getElementById('modal-ag-tt')?.remove();
+  const m = document.createElement('div');
+  m.id = 'modal-ag-tt';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px';
+  m.innerHTML = `<div style="background:#fff;border-radius:14px;padding:22px;max-width:480px;width:100%;max-height:88vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.3)">
+    <h3 style="margin:0 0 4px;font-size:16px"><i class="bi bi-bullseye me-2" style="color:#b45309"></i>Dados do Teste de Tiro</h3>
+    <p style="font-size:12.5px;color:var(--text-muted);margin:0 0 12px">${esc(ctx.cliente.Title || '')}</p>
+    <div style="font-weight:600;font-size:13px;margin-bottom:6px">Finalidade</div>
+    <div style="display:grid;gap:6px;margin-bottom:14px">${AG_FINALIDADES.map(f => `<label style="display:flex;align-items:center;gap:8px;font-size:14px;cursor:pointer"><input type="radio" name="ag-fin" value="${esc(f)}" onchange="agAtualizarArmasTT()"> ${esc(f)}</label>`).join('')}</div>
+    <div style="font-weight:600;font-size:13px;margin-bottom:6px">Tipos de arma (até 4)</div>
+    <div id="ag-armas-tt" style="display:grid;gap:6px"></div>
+    <div id="ag-armas-aviso" style="font-size:12px;color:#92400e;margin-top:8px"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+      <button class="btn btn-outline btn-sm" onclick="document.getElementById('modal-ag-tt').remove()">Voltar</button>
+      <button class="btn btn-primary btn-sm" onclick="agConfirmarTesteTiro()"><i class="bi bi-check2-circle me-1"></i>Agendar</button>
+    </div></div>`;
+  m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+  document.body.appendChild(m);
+  agAtualizarArmasTT();
+}
+function agAtualizarArmasTT() {
+  const ctx = window._ag; const box = document.getElementById('ag-armas-tt'); if (!ctx || !box) return;
+  const fin = document.querySelector('input[name="ag-fin"]:checked')?.value || '';
+  const renov = fin === 'Renovação de CRAF';
+  const marcados = new Set([...document.querySelectorAll('.ag-arma-tt:checked')].map(i => i.value));
+  box.innerHTML = AG_ARMAS.map(t => {
+    const bloqueada = renov && !ctx.tiposAcervo.has(t);
+    return `<label style="display:flex;align-items:center;gap:8px;font-size:14px;${bloqueada ? 'color:#94a3b8;cursor:not-allowed' : 'cursor:pointer'}" title="${bloqueada ? 'O cliente não tem arma deste tipo no acervo' : ''}">
+      <input type="checkbox" class="ag-arma-tt" value="${esc(t)}" ${bloqueada ? 'disabled' : ''} ${!bloqueada && marcados.has(t) ? 'checked' : ''}> ${esc(t)}${bloqueada ? ' <span style="font-size:11px">(não tem no acervo)</span>' : ''}</label>`;
+  }).join('');
+  const aviso = document.getElementById('ag-armas-aviso');
+  if (aviso) aviso.textContent = renov
+    ? (ctx.tiposAcervo.size ? 'Renovação de CRAF: só os tipos de arma que o cliente tem no acervo (armas furtadas ou extraviadas não contam).' : 'O cliente não tem arma ativa no acervo (furtadas e extraviadas não contam).')
+    : '';
+}
+async function agConfirmarTesteTiro() {
+  const ctx = window._ag; if (!ctx) return;
+  const finalidade = document.querySelector('input[name="ag-fin"]:checked')?.value || '';
+  const armas = [...document.querySelectorAll('.ag-arma-tt:checked')].map(i => i.value);
+  if (!finalidade) { toast('Escolha a finalidade.', 'warning'); return; }
+  if (!armas.length) { toast('Escolha ao menos um tipo de arma.', 'warning'); return; }
+  if (armas.length > 4) { toast('No máximo 4 tipos de arma.', 'warning'); return; }
+  if (finalidade === 'Renovação de CRAF' && armas.some(a => !ctx.tiposAcervo.has(a))) { toast('Na Renovação de CRAF só valem os tipos de arma que o cliente tem no acervo.', 'warning'); return; }
+  const ok = await agEnviarAgendamento({ finalidade, armas });
+  if (ok) document.getElementById('modal-ag-tt')?.remove();
+}
+async function agEnviarAgendamento(extra) {
+  const ctx = window._ag; const c = ctx.cliente;
+  showLoading();
+  try {
+    const r = await waApi('/agenda/gestao/agendar', { method: 'POST', body: JSON.stringify({
+      vagaId: ctx.vagaId, ...extra,
+      cliente: { id: String(c.id), nome: c.Title || '', cpf: c.CPF || '', cr: c.NumeroCR || '' },
+      psiValidade: c.ValidadeAvaliPsi ? normISO(c.ValidadeAvaliPsi) : null,
+    }) });
+    const a = r.agendamento;
+    const det = `${AG_NOME[ctx.papel]} em ${agFmtQuando(a)}${extra.finalidade ? ` · ${extra.finalidade} · ${extra.armas.join(', ')}` : ''}`;
+    try { await registrarHistCliente(c.id, `${AG_NOME[ctx.papel]} agendada`, det); } catch (e) {}
+    try { await registrarMovimentacao('Agendar Avaliação', `${c.Title || ''} — ${det}`, c.id); } catch (e) {}
+    hideLoading();
+    document.getElementById('modal-ag')?.remove();
+    toast(`${AG_NOME[ctx.papel]} agendada para ${agFmtQuando(a)}.`, 'success');
+    agAposMudanca();
+    if (ctx.papel === 'psicologa') {
+      const quer = await confirmarModal({ titulo: 'Agendar o teste de tiro?', mensagem: `Avaliação psicológica de ${c.Title || ''} agendada para ${agFmtQuando(a)}. Deseja agendar o teste de tiro também?`, okLabel: 'Sim, agendar', okCor: '#b45309', icone: 'bi-bullseye' });
+      if (quer) await agAbrirAgendamento('instrutor', c.id);
+    }
+    return true;
+  } catch (e) {
+    hideLoading();
+    toast(e.message, 'error');
+    // vaga pode ter acabado: recarrega a lista
+    try { const rv = await waApi(`/agenda/gestao/vagas?papel=${ctx.papel}`); ctx.vagas = rv.vagas || []; if (!ctx.vagas.some(v => String(v.id) === String(ctx.vagaId))) ctx.vagaId = null; agRenderVagas(); agAtualizarBotao(); } catch (e2) {}
+    return false;
+  }
+}
+// Depois de agendar/desmarcar: atualiza a página aberta (Avaliações ou perfil do cliente)
+function agAposMudanca() {
+  try {
+    const pg = getRoute().page;
+    if (pg === 'avaliacoes') renderAvaliacoes();
+    else document.querySelectorAll('[data-ag-perfil]').forEach(el => agPreencherPerfil(el.getAttribute('data-ag-perfil')));
+  } catch (e) {}
+}
+
+// ---------- Perfil do cliente: "Agendado [dia e hora]" ----------
+async function agPreencherPerfil(clienteId) {
+  const el = document.querySelector(`[data-ag-perfil="${CSS.escape(String(clienteId))}"]`);
+  if (!el || !agDisponivel()) return;
+  try {
+    const r = await waApi(`/agenda/gestao/cliente/${encodeURIComponent(clienteId)}`);
+    const lista = r.agendamentos || [];
+    el.innerHTML = lista.map(a => {
+      const rot = a.papel === 'instrutor' ? `Teste de Tiro${(a.armas || []).length ? ' — ' + esc(a.armas.join(', ')) : ''}` : 'Avaliação Psicológica';
+      return _perfilInfoRow(`${rot}`, `<span style="color:#b45309;font-weight:700"><i class="bi bi-calendar-check"></i> Agendado ${esc(agFmtQuando(a))}</span>${a.finalidade ? ` <span style="font-size:11px;color:var(--text-muted)">(${esc(a.finalidade)})</span>` : ''}`);
+    }).join('');
+  } catch (e) { el.innerHTML = ''; }
+}
+
+// ---------- Aviso em tempo real (socket do WhatsApp) ----------
+function agOnEvento(d) {
+  if (!d) return;
+  if (d.tipo === 'desmarcado-profissional') {
+    toast(`${d.papel === 'psicologa' ? 'A psicóloga' : 'O instrutor de tiro'} não poderá atender ${d.nome || 'um cliente'} em ${fmtDate(d.data)} às ${d.hora}. Reagende o cliente.`, 'warning');
+  }
+  try { if (getRoute().page === 'avaliacoes') renderAvaliacoes(); } catch (e) {}
+}
+
+// ---------- Página "Avaliações" ----------
+async function renderAvaliacoes() {
+  document.getElementById('page-title').textContent = 'Avaliações';
+  const el = document.getElementById('page-content');
+  if (!agDisponivel()) { el.innerHTML = `<div class="empty-state"><i class="bi bi-plug"></i><p>O servidor do WhatsApp não está configurado.</p></div>`; return; }
+  const aba = window._agAba || (window._agAba = 'agendadas');
+  const filtro = window._agFiltro || '';
+  const abaBtn = (k, rot, ic) => `<button class="btn btn-sm ${aba === k ? 'btn-primary' : 'btn-outline'}" onclick="window._agAba='${k}';renderAvaliacoes()"><i class="bi ${ic} me-1"></i>${rot}</button>`;
+  const topo = `<div class="toolbar" style="flex-wrap:wrap;gap:8px">
+    <div style="display:flex;gap:6px;flex-wrap:wrap">${abaBtn('agendadas', 'Agendadas', 'bi-calendar-check')}${abaBtn('anteriores', 'Anteriores', 'bi-calendar2-week')}${abaBtn('historico', 'Histórico', 'bi-clock-history')}${isAdminUser() ? abaBtn('acessos', 'Acessos', 'bi-key') : ''}</div>
+    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+      ${aba !== 'acessos' ? `<select onchange="window._agFiltro=this.value;renderAvaliacoes()" style="width:auto"><option value="">Todas</option><option value="psicologa" ${filtro === 'psicologa' ? 'selected' : ''}>Avaliação Psicológica</option><option value="instrutor" ${filtro === 'instrutor' ? 'selected' : ''}>Teste de Tiro</option></select>` : ''}
+      <button class="btn btn-primary btn-sm" onclick="abrirAgendarAvaliacoes()"><i class="bi bi-calendar-plus me-1"></i>Agendar Avaliações</button>
+    </div></div>`;
+  el.innerHTML = topo + '<div class="card"><div class="card-body" id="ag-pagina"><div style="padding:20px;text-align:center;color:var(--text-muted)">Carregando…</div></div></div>';
+  const box = document.getElementById('ag-pagina');
+  try {
+    if (aba === 'agendadas' || aba === 'anteriores') box.innerHTML = await _agTabelaAgendamentos(aba, filtro);
+    else if (aba === 'historico') box.innerHTML = await _agTabelaHistorico(filtro);
+    else if (aba === 'acessos') box.innerHTML = await _agAcessosHtml();
+  } catch (e) { box.innerHTML = `<div class="empty-state"><i class="bi bi-exclamation-triangle"></i><p>${esc(e.message)}</p></div>`; }
+}
+async function _agTabelaAgendamentos(aba, filtro) {
+  const r = await waApi(`/agenda/gestao/agendamentos?periodo=${aba === 'anteriores' ? 'anteriores' : 'proximos'}`);
+  const lista = (r.agendamentos || []).filter(a => !filtro || a.papel === filtro);
+  window._agLista = lista;
+  if (!lista.length) return `<div class="empty-state" style="padding:30px"><i class="bi bi-calendar"></i><p>${aba === 'anteriores' ? 'Nenhuma avaliação anterior.' : 'Nenhuma avaliação agendada a partir de hoje.'}</p></div>`;
+  const situacao = a => a.status === 'ativo'
+    ? '<span class="badge badge-green">Agendado</span>'
+    : a.motivo === 'profissional'
+      ? `<span class="badge badge-red" title="${esc(agFmtTs(a.alteradoEm))}">${a.papel === 'psicologa' ? 'Psicóloga' : 'Instrutor'} não poderá atender</span>`
+      : `<span class="badge badge-gray" title="${esc(agFmtTs(a.alteradoEm))}">Desmarcado${a.alteradoPor ? ' por ' + esc(a.alteradoPor) : ''}</span>`;
+  return `<div class="table-wrapper"><table>
+    <thead><tr><th>Data e hora</th><th>Avaliação</th><th>Cliente</th><th>Detalhes</th><th>Agendado por</th><th>Situação</th><th></th></tr></thead>
+    <tbody>${lista.map(a => `<tr style="${a.status !== 'ativo' ? 'opacity:.65' : ''}">
+      <td style="white-space:nowrap;font-weight:600">${fmtDate(a.data)} ${esc(a.hora)}</td>
+      <td>${a.papel === 'psicologa' ? '<span class="badge badge-blue">Avaliação Psicológica</span>' : '<span class="badge badge-orange">Teste de Tiro</span>'}</td>
+      <td>${a.clienteId ? `<a href="#" onclick="event.preventDefault();navigate('clientes/perfil',{id:'${escJs(String(a.clienteId))}'})" style="font-weight:600">${esc(a.nome || '—')}</a>` : esc(a.nome || '—')}<div style="font-size:11.5px;color:var(--text-muted)">CPF ${esc(agFmtCpf(a.cpf))}${a.papel === 'instrutor' ? ` · CR ${esc(a.cr || '—')}` : ''}</div></td>
+      <td style="font-size:12px">${a.papel === 'instrutor' ? `${esc(a.finalidade || '')}<div style="color:var(--text-muted)">${esc((a.armas || []).join(', '))}</div>${a.situacaoPsi ? `<div style="color:var(--text-muted)">${esc(a.situacaoPsi)}</div>` : ''}` : '—'}</td>
+      <td style="font-size:12px;white-space:nowrap">${esc(a.agendadoPor || '—')}<div style="color:var(--text-muted)">${esc(agFmtTs(a.agendadoEm))}</div></td>
+      <td>${situacao(a)}</td>
+      <td>${a.status === 'ativo' && aba === 'agendadas' ? `<button class="btn btn-outline btn-sm" style="color:var(--danger);border-color:#fca5a5" onclick="agDesmarcar(${a.id})"><i class="bi bi-calendar-x me-1"></i>Desmarcar</button>` : ''}</td>
+    </tr>`).join('')}</tbody></table></div>`;
+}
+async function agDesmarcar(id) {
+  const a = (window._agLista || []).find(x => x.id === id);
+  if (!a) return;
+  const ok = await confirmarModal({ titulo: 'Desmarcar avaliação?', mensagem: `Deseja desmarcar a ${AG_NOME[a.papel]} de ${a.nome} em ${agFmtQuando(a)}? A vaga será liberada para outro cliente.`, okLabel: 'Sim, desmarcar', okCor: '#dc2626', icone: 'bi-calendar-x' });
+  if (!ok) return;
+  showLoading();
+  try {
+    await waApi(`/agenda/gestao/agendamentos/${id}/desmarcar`, { method: 'POST' });
+    const det = `${AG_NOME[a.papel]} de ${agFmtQuando(a)} desmarcada (vaga liberada)`;
+    if (a.clienteId) { try { await registrarHistCliente(a.clienteId, `${AG_NOME[a.papel]} desmarcada`, det); } catch (e) {} }
+    try { await registrarMovimentacao('Desmarcar Avaliação', `${a.nome || ''} — ${det}`, a.clienteId); } catch (e) {}
+    toast('Avaliação desmarcada. A vaga foi liberada.', 'success');
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
+  await renderAvaliacoes();
+}
+async function _agTabelaHistorico(filtro) {
+  const r = await waApi(`/agenda/gestao/historico${filtro ? '?papel=' + filtro : ''}`);
+  const lista = r.historico || [];
+  if (!lista.length) return '<div class="empty-state" style="padding:30px"><i class="bi bi-clock-history"></i><p>Nenhuma operação registrada.</p></div>';
+  const ROT = { data: 'Data', hora: 'Hora', cliente: 'Cliente', cpf: 'CPF', finalidade: 'Finalidade', armas: 'Armas', usuario: 'Login', nome: 'Nome', ip: 'IP', motivo: 'Motivo', removidas: 'Removidas', restam: 'Restam livres', para: 'Para', erro: 'Erro', mudancas: 'Mudanças' };
+  const det = d => {
+    if (!d) return '';
+    const partes = [];
+    if (Array.isArray(d.vagas)) partes.push(d.vagas.map(v => `${fmtDate(v.data)} ${v.hora} (${v.vagas})`).join(', '));
+    Object.entries(d).forEach(([k, v]) => {
+      if (k === 'vagas' || k === 'agendamentoId' || k === 'clienteId' || k === 'texto' || v == null || v === '') return;
+      const val = k === 'data' ? fmtDate(v) : k === 'cpf' ? agFmtCpf(v) : Array.isArray(v) ? v.join(', ') : String(v);
+      partes.push(`${ROT[k] || k}: ${val}`);
+    });
+    return esc(partes.join(' · '));
+  };
+  const origem = o => o === 'agenda' ? 'Link externo' : o === 'gestao' ? 'Gestão' : 'Sistema';
+  return `<div class="table-wrapper"><table>
+    <thead><tr><th>Quando</th><th>Agenda</th><th>Quem</th><th>Onde</th><th>Operação</th><th>Detalhes</th></tr></thead>
+    <tbody>${lista.map(h => `<tr>
+      <td style="white-space:nowrap;font-size:12px">${esc(agFmtTs(h.ts))}</td>
+      <td style="font-size:12px">${esc(AG_PROFISSIONAL[h.papel] || '—')}</td>
+      <td style="font-size:12px;font-weight:600">${esc(h.quem || '—')}</td>
+      <td style="font-size:12px">${origem(h.origem)}</td>
+      <td style="font-size:12.5px">${esc(h.acao)}</td>
+      <td style="font-size:12px;color:var(--text-muted)">${det(h.detalhes)}</td>
+    </tr>`).join('')}</tbody></table></div>`;
+}
+async function _agAcessosHtml() {
+  const r = await waApi('/agenda/gestao/usuarios');
+  const lista = r.usuarios || [];
+  window._agUsuarios = lista;
+  const link = p => `${AGENDA_URL_PUBLICA}/${p}`;
+  return `<div style="display:grid;gap:8px;margin-bottom:16px">
+      ${['psicologa', 'instrutor'].map(p => `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#f8fafc;border:1px solid var(--border);border-radius:8px;padding:8px 12px">
+        <strong style="min-width:140px">${AG_PROFISSIONAL[p]}</strong><a href="${link(p)}" target="_blank" rel="noopener">${link(p)}</a>
+        <button class="btn-copy" onclick="copiarCampo(this)" data-val="${esc(link(p))}" title="Copiar link"><i class="bi bi-clipboard"></i></button></div>`).join('')}
+    </div>
+    <div class="table-wrapper"><table>
+      <thead><tr><th>Login</th><th>Nome</th><th>Agenda</th><th>Situação</th><th>Última alteração</th><th></th></tr></thead>
+      <tbody>${lista.length ? lista.map(u => `<tr>
+        <td style="font-weight:700">${esc(u.usuario)}</td><td>${esc(u.nome || '—')}</td><td>${esc(AG_PROFISSIONAL[u.papel] || u.papel)}</td>
+        <td>${u.ativo ? '<span class="badge badge-green">Ativo</span>' : '<span class="badge badge-gray">Desativado</span>'}</td>
+        <td style="font-size:12px">${esc(agFmtTs(u.alterado_em))}${u.alterado_por ? ' · ' + esc(u.alterado_por) : ''}</td>
+        <td style="white-space:nowrap"><button class="btn btn-outline btn-sm" onclick="agTrocarSenha('${escJs(u.usuario)}')"><i class="bi bi-key me-1"></i>Trocar senha</button>
+          <button class="btn btn-outline btn-sm" onclick="agAtivarUsuario('${escJs(u.usuario)}',${u.ativo ? 0 : 1})">${u.ativo ? 'Desativar' : 'Ativar'}</button></td>
+      </tr>`).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">Nenhum acesso criado ainda.</td></tr>'}</tbody>
+    </table></div>
+    <div class="form-section" style="margin-top:16px"><div class="form-section-title">Novo acesso</div><div class="form-body"><div class="form-grid">
+      <div><label>Agenda</label><select id="ag-u-papel"><option value="psicologa">Psicóloga</option><option value="instrutor">Instrutor de Tiro</option></select></div>
+      <div><label>Nome</label><input id="ag-u-nome" placeholder="Ex.: Dra. Ana" /></div>
+      <div><label>Login</label><input id="ag-u-login" placeholder="Ex.: psicologa" autocomplete="off" style="text-transform:lowercase" /></div>
+      <div><label>Senha (mín. 6 caracteres)</label><input id="ag-u-senha" type="password" autocomplete="new-password" /></div>
+    </div><div style="margin-top:10px"><button class="btn btn-primary btn-sm" onclick="agCriarUsuario()"><i class="bi bi-person-plus me-1"></i>Criar acesso</button></div></div></div>`;
+}
+async function agSalvarUsuario(dados, msgOk) {
+  showLoading();
+  try {
+    await waApi('/agenda/gestao/usuarios', { method: 'POST', body: JSON.stringify(dados) });
+    try { await registrarMovimentacao('Acesso da Agenda', `${dados.usuario} — ${msgOk}`); } catch (e) {}
+    toast(msgOk, 'success');
+    return true;
+  } catch (e) { toast(e.message, 'error'); return false; } finally { hideLoading(); }
+}
+async function agCriarUsuario() {
+  const v = id => (document.getElementById(id)?.value || '').trim();
+  const dados = { papel: v('ag-u-papel'), nome: v('ag-u-nome'), usuario: v('ag-u-login').toLowerCase(), senha: document.getElementById('ag-u-senha')?.value || '' };
+  if (!dados.usuario || !dados.senha) { toast('Preencha o login e a senha.', 'warning'); return; }
+  if ((window._agUsuarios || []).some(u => u.usuario === dados.usuario)) { toast('Já existe um acesso com este login. Use "Trocar senha".', 'warning'); return; }
+  if (await agSalvarUsuario(dados, `Acesso "${dados.usuario}" criado.`)) renderAvaliacoes();
+}
+async function agTrocarSenha(usuario) {
+  document.getElementById('modal-ag-senha')?.remove();
+  const m = document.createElement('div');
+  m.id = 'modal-ag-senha';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  m.innerHTML = `<div style="background:#fff;border-radius:14px;padding:22px;max-width:400px;width:100%">
+    <h3 style="margin:0 0 12px;font-size:16px"><i class="bi bi-key me-2"></i>Trocar senha — ${esc(usuario)}</h3>
+    <label style="font-size:13px">Nova senha (mín. 6 caracteres)</label><input id="ag-nova-senha" type="password" autocomplete="new-password" style="width:100%" />
+    <p style="font-size:12px;color:var(--text-muted);margin:8px 0 0">Quem estiver usando a agenda com a senha antiga terá que entrar de novo.</p>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+      <button class="btn btn-outline btn-sm" onclick="document.getElementById('modal-ag-senha').remove()">Cancelar</button>
+      <button class="btn btn-primary btn-sm" id="ag-btn-senha">Salvar</button></div></div>`;
+  document.body.appendChild(m);
+  document.getElementById('ag-btn-senha').onclick = async () => {
+    const senha = document.getElementById('ag-nova-senha').value;
+    if (senha.length < 6) { toast('A senha precisa ter pelo menos 6 caracteres.', 'warning'); return; }
+    const ok = await confirmarModal({ titulo: 'Trocar a senha?', mensagem: `Confirmar a nova senha do acesso "${usuario}"?`, okLabel: 'Trocar senha', icone: 'bi-key' });
+    if (!ok) return;
+    if (await agSalvarUsuario({ usuario, senha }, `Senha de "${usuario}" trocada.`)) { m.remove(); renderAvaliacoes(); }
+  };
+}
+async function agAtivarUsuario(usuario, ativo) {
+  const ok = await confirmarModal({ titulo: ativo ? 'Ativar acesso?' : 'Desativar acesso?', mensagem: ativo ? `O login "${usuario}" voltará a entrar na agenda.` : `O login "${usuario}" não conseguirá mais entrar na agenda (quem estiver usando sai na hora).`, okLabel: ativo ? 'Ativar' : 'Desativar', okCor: ativo ? '#16a34a' : '#dc2626', icone: 'bi-person-lock' });
+  if (!ok) return;
+  if (await agSalvarUsuario({ usuario, ativo: !!ativo }, `Acesso "${usuario}" ${ativo ? 'ativado' : 'desativado'}.`)) renderAvaliacoes();
 }
