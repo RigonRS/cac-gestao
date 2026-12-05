@@ -22390,6 +22390,30 @@ function agTiposNoAcervo(armas, clienteId) {
   return s;
 }
 
+// ---------- Avaliações que o cliente já tem válidas (não deixa agendar de novo) ----------
+// Regra: se a avaliação ainda vale no dia da vaga, não é possível agendar naquela vaga.
+function agPsiValidade(c) { return normISO(String((c && c.ValidadeAvaliPsi) || '')).slice(0, 10); }
+function agTestesComValidade(c) { return testesTiroDoCliente(c || {}).filter(t => t.data && AG_ARMAS.includes(t.tipo)); }
+function agTTValidadePorTipo(c) {
+  const m = {};
+  agTestesComValidade(c).forEach(t => { if (!m[t.tipo] || t.data > m[t.tipo]) m[t.tipo] = t.data; });
+  return m;
+}
+// Tipos de arma com teste de tiro ainda válido na data informada
+function agTiposTTValidosEm(c, data) {
+  const m = agTTValidadePorTipo(c);
+  return AG_ARMAS.filter(t => m[t] && m[t] >= data);
+}
+// Motivo para a vaga não servir a este cliente (ou '' se pode agendar)
+function agBloqueioVaga(ctx, v) {
+  const c = ctx && ctx.cliente; if (!c || !v) return '';
+  if (ctx.papel === 'psicologa') {
+    const val = agPsiValidade(c);
+    return val && val >= v.data ? `Avaliação psicológica válida até ${fmtDate(val)}` : '';
+  }
+  return agTiposTTValidosEm(c, v.data).length === AG_ARMAS.length ? 'Teste de tiro válido para todos os tipos de arma' : '';
+}
+
 // ---------- Botão "Agendar Avaliações" ----------
 function abrirAgendarAvaliacoes(clienteId) {
   if (!agDisponivel()) { toast('O servidor do WhatsApp não está configurado.', 'error'); return; }
@@ -22444,13 +22468,29 @@ function agRenderCliente() {
     const c = ctx.cliente;
     box.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;background:#f1f5f9;border-radius:8px;padding:10px 12px">
       <div><div style="font-weight:700">${esc(c.Title || '')}</div><div style="font-size:12px;color:var(--text-muted)">CPF ${esc(agFmtCpf(c.CPF))}${ctx.papel === 'instrutor' ? ` · CR ${esc(c.NumeroCR || '—')}` : ''}</div></div>
-      <button class="btn btn-outline btn-sm" onclick="window._ag.cliente=null;agRenderCliente();agAtualizarBotao()">Trocar</button></div>`;
+      <button class="btn btn-outline btn-sm" onclick="window._ag.cliente=null;window._ag.vagaId=null;agRenderCliente();agRenderVagas();agAtualizarBotao()">Trocar</button></div>${agAvisoValidas(ctx)}`;
   } else {
     box.innerHTML = `<label style="font-size:13px;font-weight:600">Cliente</label>
       <input id="ag-cli-busca" placeholder="Digite o nome ou o CPF do cliente..." autocomplete="off" oninput="agBuscarCliente(this.value)" style="width:100%" />
       <div id="ag-cli-res" style="margin-top:6px"></div>`;
     setTimeout(() => document.getElementById('ag-cli-busca')?.focus(), 30);
   }
+}
+function agAvisoValidas(ctx) {
+  const c = ctx.cliente; const hoje = hojeISO();
+  const caixa = (txt, cor) => `<div class="ag-aviso-valida" style="margin-top:8px;padding:9px 12px;border-radius:8px;font-size:13px;background:${cor === 'erro' ? '#fef2f2' : '#fffbeb'};border:1px solid ${cor === 'erro' ? '#fecaca' : '#fde68a'};color:${cor === 'erro' ? '#991b1b' : '#92400e'}"><i class="bi bi-exclamation-triangle-fill me-1"></i>${txt}</div>`;
+  const livres = ctx.vagas.filter(v => !agBloqueioVaga(ctx, v)).length;
+  if (ctx.papel === 'psicologa') {
+    const val = agPsiValidade(c);
+    if (!val || val < hoje) return '';
+    return caixa(`<strong>${esc(c.Title || '')}</strong> já tem <strong>Avaliação Psicológica válida até ${fmtDate(val)}</strong>. ` +
+      (livres ? 'Só é possível agendar em data depois do vencimento.' : 'Não é possível agendar.'), livres ? '' : 'erro');
+  }
+  const m = agTTValidadePorTipo(c);
+  const validos = AG_ARMAS.filter(t => m[t] && m[t] >= hoje);
+  if (!validos.length) return '';
+  return caixa(`<strong>${esc(c.Title || '')}</strong> já tem <strong>Teste de Tiro válido</strong>: ${validos.map(t => `${esc(t)} até ${fmtDate(m[t])}`).join(', ')}. ` +
+    (livres ? 'Esses tipos de arma não podem ser agendados enquanto o teste valer.' : 'Não é possível agendar.'), livres ? '' : 'erro');
 }
 function agBuscarCliente(txt) {
   const res = document.getElementById('ag-cli-res'); const ctx = window._ag;
@@ -22468,7 +22508,8 @@ function agBuscarCliente(txt) {
 function agEscolherCliente(id) {
   const ctx = window._ag; if (!ctx) return;
   ctx.cliente = ctx.clientes.find(c => String(c.id) === String(id)) || null;
-  agRenderCliente(); agAtualizarBotao();
+  ctx.vagaId = null;
+  agRenderCliente(); agRenderVagas(); agAtualizarBotao();
 }
 function agRenderVagas() {
   const box = document.getElementById('ag-vagas-box'); const ctx = window._ag;
@@ -22483,6 +22524,8 @@ function agRenderVagas() {
     return `<div style="margin-bottom:10px"><div style="font-size:12.5px;font-weight:700;color:var(--text-muted);margin-bottom:4px">${fmtDate(d)} · ${nomeDia}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">${porDia[d].map(v => {
         const sel = String(ctx.vagaId) === String(v.id);
+        const bloq = agBloqueioVaga(ctx, v);
+        if (bloq) return `<button class="btn btn-sm btn-outline" disabled style="opacity:.45;cursor:not-allowed;text-decoration:line-through" title="${esc(bloq)}">${esc(v.hora)} <span style="font-size:11px;opacity:.8">· ${v.livres} livre${v.livres > 1 ? 's' : ''}</span></button>`;
         return `<button class="btn btn-sm ${sel ? 'btn-primary' : 'btn-outline'}" onclick="agEscolherVaga(${v.id})" title="${v.livres} vaga(s) livre(s)">${esc(v.hora)} <span style="font-size:11px;opacity:.8">· ${v.livres} livre${v.livres > 1 ? 's' : ''}</span></button>`;
       }).join('')}</div></div>`;
   }).join('');
@@ -22496,6 +22539,9 @@ async function agClicarAgendar() {
   const ctx = window._ag; if (!ctx) return;
   if (!ctx.cliente) { toast('Escolha o cliente.', 'warning'); return; }
   if (!ctx.vagaId) { toast('Escolha o dia e o horário.', 'warning'); return; }
+  const vaga = ctx.vagas.find(v => String(v.id) === String(ctx.vagaId));
+  const bloq = agBloqueioVaga(ctx, vaga);
+  if (bloq) { toast(`Não é possível agendar: ${ctx.cliente.Title || 'o cliente'} já tem ${bloq.charAt(0).toLowerCase() + bloq.slice(1)}.`, 'error'); return; }
   if (ctx.papel === 'instrutor') { await agDadosTesteTiro(); return; }
   await agEnviarAgendamento({});
 }
@@ -22521,7 +22567,7 @@ async function agDadosTesteTiro() {
     <div id="ag-armas-aviso" style="font-size:12px;color:#92400e;margin-top:8px"></div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
       <button class="btn btn-outline btn-sm" onclick="document.getElementById('modal-ag-tt').remove()">Voltar</button>
-      <button class="btn btn-primary btn-sm" onclick="agConfirmarTesteTiro()"><i class="bi bi-check2-circle me-1"></i>Agendar</button>
+      <button class="btn btn-primary btn-sm" id="ag-tt-ok" onclick="agConfirmarTesteTiro()"><i class="bi bi-check2-circle me-1"></i>Agendar</button>
     </div></div>`;
   m.addEventListener('click', e => { if (e.target === m) m.remove(); });
   document.body.appendChild(m);
@@ -22532,15 +22578,33 @@ function agAtualizarArmasTT() {
   const fin = document.querySelector('input[name="ag-fin"]:checked')?.value || '';
   const renov = fin === 'Renovação de CRAF';
   const marcados = new Set([...document.querySelectorAll('.ag-arma-tt:checked')].map(i => i.value));
+  const vaga = ctx.vagas.find(v => String(v.id) === String(ctx.vagaId));
+  const valMap = agTTValidadePorTipo(ctx.cliente);
+  const validos = new Set(vaga ? agTiposTTValidosEm(ctx.cliente, vaga.data) : []);
   box.innerHTML = AG_ARMAS.map(t => {
-    const bloqueada = renov && !ctx.tiposAcervo.has(t);
-    return `<label style="display:flex;align-items:center;gap:8px;font-size:14px;${bloqueada ? 'color:#94a3b8;cursor:not-allowed' : 'cursor:pointer'}" title="${bloqueada ? 'O cliente não tem arma deste tipo no acervo' : ''}">
-      <input type="checkbox" class="ag-arma-tt" value="${esc(t)}" ${bloqueada ? 'disabled' : ''} ${!bloqueada && marcados.has(t) ? 'checked' : ''}> ${esc(t)}${bloqueada ? ' <span style="font-size:11px">(não tem no acervo)</span>' : ''}</label>`;
+    const semAcervo = renov && !ctx.tiposAcervo.has(t);
+    const valido = validos.has(t);
+    const bloqueada = semAcervo || valido;
+    const motivo = valido ? `teste válido até ${fmtDate(valMap[t])}` : semAcervo ? 'não tem no acervo' : '';
+    return `<label style="display:flex;align-items:center;gap:8px;font-size:14px;${bloqueada ? 'color:#94a3b8;cursor:not-allowed' : 'cursor:pointer'}" title="${valido ? 'O cliente já tem teste de tiro válido para este tipo de arma' : semAcervo ? 'O cliente não tem arma deste tipo no acervo' : ''}">
+      <input type="checkbox" class="ag-arma-tt" value="${esc(t)}" ${bloqueada ? 'disabled' : ''} ${!bloqueada && marcados.has(t) ? 'checked' : ''}> ${esc(t)}${motivo ? ` <span style="font-size:11px">(${motivo})</span>` : ''}</label>`;
   }).join('');
+  // Tipos que ainda podem ser agendados, de acordo com a finalidade
+  const possiveis = AG_ARMAS.filter(t => !validos.has(t) && (!renov || ctx.tiposAcervo.has(t)));
+  const nome = esc(ctx.cliente.Title || 'O cliente');
+  let txt = '';
+  if (renov && !ctx.tiposAcervo.size) txt = 'O cliente não tem arma ativa no acervo (furtadas e extraviadas não contam).';
+  else if (fin && !possiveis.length) txt = `<strong>Não é possível agendar:</strong> ${nome} já tem Teste de Tiro válido para ${renov ? 'todos os tipos de arma do acervo' : 'todos os tipos de arma'}.`;
+  else {
+    const partes = [];
+    if (renov) partes.push('Renovação de CRAF: só os tipos de arma que o cliente tem no acervo (armas furtadas ou extraviadas não contam).');
+    if (validos.size) partes.push(`Já há Teste de Tiro válido para ${[...validos].map(esc).join(', ')}: esses tipos não podem ser agendados.`);
+    txt = partes.join(' ');
+  }
   const aviso = document.getElementById('ag-armas-aviso');
-  if (aviso) aviso.textContent = renov
-    ? (ctx.tiposAcervo.size ? 'Renovação de CRAF: só os tipos de arma que o cliente tem no acervo (armas furtadas ou extraviadas não contam).' : 'O cliente não tem arma ativa no acervo (furtadas e extraviadas não contam).')
-    : '';
+  if (aviso) aviso.innerHTML = txt;
+  const ok = document.getElementById('ag-tt-ok');
+  if (ok) ok.disabled = !!fin && !possiveis.length;
 }
 async function agConfirmarTesteTiro() {
   const ctx = window._ag; if (!ctx) return;
@@ -22550,6 +22614,9 @@ async function agConfirmarTesteTiro() {
   if (!armas.length) { toast('Escolha ao menos um tipo de arma.', 'warning'); return; }
   if (armas.length > 4) { toast('No máximo 4 tipos de arma.', 'warning'); return; }
   if (finalidade === 'Renovação de CRAF' && armas.some(a => !ctx.tiposAcervo.has(a))) { toast('Na Renovação de CRAF só valem os tipos de arma que o cliente tem no acervo.', 'warning'); return; }
+  const vaga = ctx.vagas.find(v => String(v.id) === String(ctx.vagaId));
+  const jaValidos = vaga ? agTiposTTValidosEm(ctx.cliente, vaga.data).filter(t => armas.includes(t)) : [];
+  if (jaValidos.length) { toast(`Não é possível agendar: ${ctx.cliente.Title || 'o cliente'} já tem Teste de Tiro válido para ${jaValidos.join(', ')}.`, 'error'); return; }
   const ok = await agEnviarAgendamento({ finalidade, armas });
   if (ok) document.getElementById('modal-ag-tt')?.remove();
 }
@@ -22561,6 +22628,7 @@ async function agEnviarAgendamento(extra) {
       vagaId: ctx.vagaId, ...extra,
       cliente: { id: String(c.id), nome: c.Title || '', cpf: c.CPF || '', cr: c.NumeroCR || '' },
       psiValidade: c.ValidadeAvaliPsi ? normISO(c.ValidadeAvaliPsi) : null,
+      testesTiro: agTestesComValidade(c),
     }) });
     const a = r.agendamento;
     const det = `${AG_NOME[ctx.papel]} em ${agFmtQuando(a)}${extra.finalidade ? ` · ${extra.finalidade} · ${extra.armas.join(', ')}` : ''}`;
@@ -22610,7 +22678,7 @@ async function agPreencherPerfil(clienteId) {
 function agOnEvento(d) {
   if (!d) return;
   if (d.tipo === 'desmarcado-profissional') {
-    toast(`${d.papel === 'psicologa' ? 'A psicóloga' : 'O instrutor de tiro'} não poderá atender ${d.nome || 'um cliente'} em ${fmtDate(d.data)} às ${d.hora}. Reagende o cliente.`, 'warning');
+    toast(`${d.papel === 'psicologa' ? 'A psicóloga' : 'O instrutor de tiro'}${d.profissional ? ' ' + d.profissional : ''} não poderá atender ${d.nome || 'um cliente'} em ${fmtDate(d.data)} às ${d.hora}. Reagende o cliente.`, 'warning');
   }
   try { if (getRoute().page === 'avaliacoes') renderAvaliacoes(); } catch (e) {}
 }
