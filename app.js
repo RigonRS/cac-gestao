@@ -12336,7 +12336,12 @@ async function waApi(path, opts = {}, _tentativa = 0) {
     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, ...(opts.headers || {}) },
   });
   if (res.status === 401 && _tentativa === 0) return waApi(path, opts, 1); // token recusado: renova e tenta de novo
-  if (!res.ok) { let m; try { m = (await res.json()).error; } catch (e) {} throw new Error(m || ('HTTP ' + res.status)); }
+  if (!res.ok) {
+    let j = null; try { j = await res.json(); } catch (e) {}
+    const err = new Error((j && j.error) || ('HTTP ' + res.status));
+    err.status = res.status; err.dados = j; // detalhes do servidor (ex.: agenda "ja-agendado")
+    throw err;
+  }
   return res.json();
 }
 
@@ -22631,12 +22636,18 @@ async function agEnviarAgendamento(extra) {
       testesTiro: agTestesComValidade(c),
     }) });
     const a = r.agendamento;
+    // Data antiga trocada pela nova: registra o desmarque no histórico do cliente
+    for (const o of (a.substituidos || [])) {
+      const detAnt = `${AG_NOME[ctx.papel]} de ${agFmtQuando(o)} desmarcada (trocada para ${agFmtQuando(a)})`;
+      try { await registrarHistCliente(c.id, `${AG_NOME[ctx.papel]} desmarcada`, detAnt); } catch (e) {}
+      try { await registrarMovimentacao('Desmarcar Avaliação', `${c.Title || ''} — ${detAnt}`, c.id); } catch (e) {}
+    }
     const det = `${AG_NOME[ctx.papel]} em ${agFmtQuando(a)}${extra.finalidade ? ` · ${extra.finalidade} · ${extra.armas.join(', ')}` : ''}`;
     try { await registrarHistCliente(c.id, `${AG_NOME[ctx.papel]} agendada`, det); } catch (e) {}
     try { await registrarMovimentacao('Agendar Avaliação', `${c.Title || ''} — ${det}`, c.id); } catch (e) {}
     hideLoading();
     document.getElementById('modal-ag')?.remove();
-    toast(`${AG_NOME[ctx.papel]} agendada para ${agFmtQuando(a)}.`, 'success');
+    toast(`${AG_NOME[ctx.papel]} agendada para ${agFmtQuando(a)}.${(a.substituidos || []).length ? ' A data antiga foi desmarcada e a vaga liberada.' : ''}`, 'success');
     agAposMudanca();
     if (ctx.papel === 'psicologa') {
       const quer = await confirmarModal({ titulo: 'Agendar o teste de tiro?', mensagem: `Avaliação psicológica de ${c.Title || ''} agendada para ${agFmtQuando(a)}. Deseja agendar o teste de tiro também?`, okLabel: 'Sim, agendar', okCor: '#b45309', icone: 'bi-bullseye' });
@@ -22645,6 +22656,19 @@ async function agEnviarAgendamento(extra) {
     return true;
   } catch (e) {
     hideLoading();
+    // O cliente já tem esta avaliação marcada em outra data: pergunta se troca
+    if (e.dados && e.dados.codigo === 'ja-agendado' && !extra.substituir) {
+      const ant = (e.dados.existentes || [])[0] || {};
+      const vagaNova = ctx.vagas.find(v => String(v.id) === String(ctx.vagaId));
+      const extraAnt = ctx.papel === 'instrutor' && ant.finalidade ? ` (${ant.finalidade}${(ant.armas || []).length ? ' · ' + ant.armas.join(', ') : ''})` : '';
+      const trocar = await confirmarModal({
+        titulo: 'Já possui data agendada',
+        mensagem: `${c.Title || 'O cliente'} já possui ${AG_NOME[ctx.papel]} ${ctx.papel === 'psicologa' ? 'agendada' : 'agendado'} para ${ant.data ? agFmtQuando(ant) : 'outra data'}${extraAnt}. Deseja desmarcar a data antiga e marcar ${vagaNova ? agFmtQuando(vagaNova) : 'esta nova data'}?`,
+        okLabel: 'Sim, desmarcar a antiga e marcar esta', okCor: '#b45309', icone: 'bi-calendar2-week' });
+      if (trocar) return agEnviarAgendamento({ ...extra, substituir: true });
+      toast('Nada foi alterado. O cliente continua com a data antiga.', 'info');
+      return false;
+    }
     toast(e.message, 'error');
     // vaga pode ter acabado: recarrega a lista
     try { const rv = await waApi(`/agenda/gestao/vagas?papel=${ctx.papel}`); ctx.vagas = rv.vagas || []; if (!ctx.vagas.some(v => String(v.id) === String(ctx.vagaId))) ctx.vagaId = null; agRenderVagas(); agAtualizarBotao(); } catch (e2) {}
@@ -22746,14 +22770,14 @@ async function _agTabelaHistorico(filtro) {
   const r = await waApi(`/agenda/gestao/historico${filtro ? '?papel=' + filtro : ''}`);
   const lista = r.historico || [];
   if (!lista.length) return '<div class="empty-state" style="padding:30px"><i class="bi bi-clock-history"></i><p>Nenhuma operação registrada.</p></div>';
-  const ROT = { data: 'Data', hora: 'Hora', cliente: 'Cliente', cpf: 'CPF', finalidade: 'Finalidade', armas: 'Armas', usuario: 'Login', nome: 'Nome', ip: 'IP', motivo: 'Motivo', removidas: 'Removidas', restam: 'Restam livres', para: 'Para', erro: 'Erro', mudancas: 'Mudanças' };
+  const ROT = { data: 'Data', hora: 'Hora', cliente: 'Cliente', cpf: 'CPF', finalidade: 'Finalidade', armas: 'Armas', usuario: 'Login', nome: 'Nome', ip: 'IP', motivo: 'Motivo', removidas: 'Removidas', restam: 'Restam livres', para: 'Para', erro: 'Erro', mudancas: 'Mudanças', trocadoPara: 'Trocado para', substituiu: 'Data antiga desmarcada', clientesDesmarcados: 'Clientes desmarcados', vagaRemovida: 'Vaga removida' };
   const det = d => {
     if (!d) return '';
     const partes = [];
     if (Array.isArray(d.vagas)) partes.push(d.vagas.map(v => `${fmtDate(v.data)} ${v.hora} (${v.vagas})`).join(', '));
     Object.entries(d).forEach(([k, v]) => {
       if (k === 'vagas' || k === 'agendamentoId' || k === 'clienteId' || k === 'texto' || v == null || v === '') return;
-      const val = k === 'data' ? fmtDate(v) : k === 'cpf' ? agFmtCpf(v) : Array.isArray(v) ? v.join(', ') : String(v);
+      const val = v === true ? 'sim' : k === 'data' ? fmtDate(v) : k === 'cpf' ? agFmtCpf(v) : Array.isArray(v) ? v.join(', ') : String(v);
       partes.push(`${ROT[k] || k}: ${val}`);
     });
     return esc(partes.join(' · '));
