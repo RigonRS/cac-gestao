@@ -615,6 +615,16 @@ async function renderPage() {
 // ============================================================
 // DASHBOARD
 // ============================================================
+// Junta itens SEGUIDOS (na ordem da lista) do mesmo cliente: [[a], [b, b2, b3], [c]...]
+function agruparVencSeguidos(lista) {
+  const out = [];
+  (lista || []).forEach(v => {
+    const g = out[out.length - 1];
+    if (g && String(g[0].clienteId || g[0].cliente) === String(v.clienteId || v.cliente)) g.push(v);
+    else out.push([v]);
+  });
+  return out;
+}
 async function renderDashboard() {
   document.getElementById('page-title').textContent = 'Dashboard';
   const [clientes, documentos, processos] = await Promise.all([
@@ -676,14 +686,27 @@ async function renderDashboard() {
   const v60VIP = v60.filter(v => idsVIP.has(String(v.clienteId)));
   const listaV60 = (lista, vazio) => lista.length === 0
     ? `<div class="empty-state" style="padding:24px"><i class="bi bi-check-circle" style="font-size:32px"></i><p>${vazio}</p></div>`
-    : lista.slice(0, 8).map(v => {
+    : agruparVencSeguidos(lista).slice(0, 8).map(g => {
+        const v = g[0];
         const s = validadeStatus(v.data);
-        return `<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-bottom:1px solid var(--border);cursor:pointer" onclick="navigate('clientes/perfil',{id:'${escJs(String(v.clienteId || ''))}'})">
+        const abrir = `navigate('clientes/perfil',{id:'${escJs(String(v.clienteId || ''))}'})`;
+        if (g.length === 1) return `<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-bottom:1px solid var(--border);cursor:pointer" onclick="${abrir}">
           <div>
             <div style="font-size:13px;font-weight:600">${esc(v.tipo)} — <span>${esc(v.cliente)}</span></div>
             <div style="font-size:11px;color:var(--text-muted)">${fmtDate(v.data)}</div>
           </div>
           <span class="badge ${s.cls}">${v.dias === 0 ? 'Hoje' : v.dias + 'd'}</span>
+        </div>`;
+        // Vários documentos do mesmo cliente em sequência: uma linha só, com a quantidade
+        const ult = g[g.length - 1];
+        const tipos = {}; g.forEach(x => { tipos[x.tipo] = (tipos[x.tipo] || 0) + 1; });
+        const tiposTxt = Object.entries(tipos).map(([t, n]) => n > 1 ? `${n}× ${t}` : t).join(', ');
+        return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 16px;border-bottom:1px solid var(--border);cursor:pointer" onclick="${abrir}" title="${esc(g.map(x => `${x.tipo} — ${fmtDate(x.data)}`).join(' · '))}">
+          <div style="min-width:0">
+            <div style="font-size:13px;font-weight:600"><span class="badge badge-blue" style="margin-right:4px">${g.length} documentos</span><span>${esc(v.cliente)}</span></div>
+            <div style="font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(tiposTxt)} · ${fmtDate(v.data)}${ult.data !== v.data ? ' a ' + fmtDate(ult.data) : ''}</div>
+          </div>
+          <span class="badge ${s.cls}" style="flex-shrink:0">${v.dias === 0 ? 'Hoje' : v.dias + 'd'}${ult.dias !== v.dias ? ' a ' + ult.dias + 'd' : ''}</span>
         </div>`;
       }).join('');
 
@@ -893,9 +916,8 @@ function postoAtendimentoHtml(c) {
   const uf = String(c.UF1Endereco || c.UF1 || '').trim().toUpperCase();
   const cidade = [c.Cidade1, uf].filter(Boolean).join('/');
   let val;
-  if (p) val = `<strong style="color:#1f2937">${esc(p.texto)}</strong>`;
+  if (p) val = `<strong style="color:#1f2937">${esc(p.texto)}</strong>${p.outros && p.outros.length ? ` <span style="color:var(--text-muted)" title="A página da PF lista esta cidade em mais de uma delegacia">(ou ${esc(p.outros.join(', '))})</span>` : ''}`;
   else if (!c.Cidade1) val = `<span style="color:var(--text-muted)">sem cidade no 1° endereço</span>`;
-  else if (uf && uf !== 'RS') val = `<span style="color:var(--text-muted)">fora do RS (${esc(cidade)})</span>`;
   else val = `<span style="color:#b45309" title="Confira a grafia da cidade no 1° endereço">cidade não encontrada na lista da PF (${esc(cidade)})</span>`;
   return `<i class="bi bi-building me-1"></i>Posto de Atendimento: ${val}`;
 }
@@ -1067,8 +1089,8 @@ function armasDoProcesso(p, dados) {
   const lista = Array.isArray(dados.armaIds) && dados.armaIds.length ? dados.armaIds : [dados.armaId];
   return lista.map(v => String(v || '').split('|')[0]).filter(Boolean);
 }
-// Quantos itens da demanda o processo cobre (renovação agrupada = 1 por arma).
-function qtdItensProcesso(p) { return ehRenovacaoCRAF(p && p.TipoProcesso) ? Math.max(1, armasDoProcesso(p).length) : 1; }
+// Quantos itens da demanda o processo cobre (renovação agrupada e Guia de Tráfego agrupada = 1 por arma).
+function qtdItensProcesso(p) { return (ehRenovacaoCRAF(p && p.TipoProcesso) || (p && p.TipoProcesso === 'Guia de Tráfego')) ? Math.max(1, armasDoProcesso(p).length) : 1; }
 // Taxa (GRU) do processo: na renovação agrupada, a taxa é por arma (ex.: R$ 88 x 3).
 function taxaDoProcesso(p) { return taxaProcessoTipo(p && p.TipoProcesso) * qtdItensProcesso(p); }
 // Valor REAL da GRU (página Pagamentos de GRU). A taxa da página "Valores" das transferências
@@ -1146,7 +1168,7 @@ function aplicarTiposProcessoCustom(cfg) {
   });
 }
 // Status em que a GRU fica oculta na página de Pagamentos de GRU (até ter protocolo registrado).
-const STATUS_OCULTA_GRU = ['Parado', 'Processo Futuro', 'Aguardando Documentos', 'Aguardando Assinatura', 'Desistência Cliente'];
+const STATUS_OCULTA_GRU = ['Parado', 'Processo Futuro', 'Aguardando Documentos', 'A Protocolar', 'Aguardando Assinatura', 'Desistência Cliente'];
 const FORMAS_PAGAMENTO_OPTS = ['Pix', 'Dinheiro', 'Cartão'];
 const BANCOS_PAGAMENTO_OPTS = ['Banco do Brasil PJ', 'Sicredi PF', 'Sicredi PJ', 'Cresol PJ', 'Santander', 'NuBank', 'Itaú', 'Inter', 'Caixa', 'Banrisul', 'Outros'];
 
@@ -7953,7 +7975,9 @@ async function deferirProcesso(id) {
         } catch(e2) { toast('Deferido, mas houve um erro: ' + e2.message, 'warning'); }
       } else if (tipo === 'Guia de Tráfego') {
         try {
-          const armaId = (dados.armaId || '').split('|')[0];
+          // Guia agrupada (várias armas do mesmo acervo para o mesmo local): um documento por arma
+          const _armasGuia = armasDoProcesso(p, dados);
+          for (const armaId of (_armasGuia.length ? _armasGuia : [''])) {
           let armaDesc = '';
           if (armaId) {
             try { const arma = await App.graph.getItem(CONFIG.listas.armas, armaId); armaDesc = `${arma.Especie||''} ${arma.Calibre||''} ${arma.Marca||''}`.trim(); } catch(e3) {}
@@ -7975,8 +7999,9 @@ async function deferirProcesso(id) {
             DataEmissao:  _dataEmissaoGuia || null,
             DataValidade: _dataValidadeGuia || null,
           });
+          }
           App.invalidateCache('documentos');
-          toast('Processo deferido! Guia de Tráfego adicionada aos documentos do cliente.', 'success');
+          toast(_armasGuia.length > 1 ? `Processo deferido! Guia de Tráfego adicionada aos documentos do cliente (${_armasGuia.length} armas).` : 'Processo deferido! Guia de Tráfego adicionada aos documentos do cliente.', 'success');
         } catch(e2) { toast('Deferido, mas não foi possível criar a Guia: ' + e2.message, 'warning'); }
       } else if (ehRenovacaoCRAF(tipo)) {
         // Já existe CRAF dessa arma no perfil? Só atualiza as datas. Senão, cria um novo.
@@ -9666,6 +9691,10 @@ function infoArmaLocalProcesso(p) {
     const qual = d.enderecoAlteracao || '1° Endereço';
     const cidade = [d.endCidade, (d.endUF || '').toUpperCase()].filter(Boolean).join('/');
     return [qual, cidade].filter(Boolean).join(' · ');
+  }
+  if (p.TipoProcesso === 'Guia de Tráfego' && Array.isArray(d.armaIds) && d.armaIds.length > 1) {
+    const localG = d.cidadeGuia ? (d.cidadeGuia + (d.ufGuia ? '/' + d.ufGuia : '')) : (d.nomeClube || '');
+    return [`${d.armaIds.length} armas`, localG].filter(Boolean).join(' · ');
   }
   const arma = parseArmaId(d.armaId) || parseArmaId(d.armaIdMesmoTitular) || parseArmaId(d.armaIdVendedor) || null;
   let local = '';
@@ -12500,6 +12529,10 @@ async function renderWhatsApp() {
       .wa-anexo .ico{width:48px;height:48px;border-radius:6px;background:#e9edef;display:flex;align-items:center;justify-content:center;font-size:22px;color:#54656f;flex-shrink:0}
       .wa-anexo .an-nome{flex:1;min-width:0;font-size:13px;color:#111;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .wa-anexo .an-x{background:none;border:none;cursor:pointer;font-size:18px;color:#54656f;flex-shrink:0}
+      .wa-anexo .an-lista{display:flex;gap:6px;overflow-x:auto;max-width:60%;flex-shrink:0;padding:2px 0}
+      .wa-anexo .an-item{position:relative;flex-shrink:0}
+      .wa-anexo .an-item .rm{position:absolute;top:-6px;right:-6px;width:18px;height:18px;border-radius:50%;border:none;background:#54656f;color:#fff;font-size:10px;line-height:18px;padding:0;cursor:pointer}
+      .wa-anexo .an-mais{width:48px;height:48px;border-radius:6px;border:2px dashed #aebac1;background:#fff;color:#54656f;font-size:20px;cursor:pointer;flex-shrink:0}
       .wa-responder .barra{width:3px;align-self:stretch;background:#25d366;border-radius:2px}
       .wa-responder .rtxt{flex:1;min-width:0;font-size:12px;color:#667781;overflow:hidden}
       .wa-responder .rnome{font-weight:600;color:#128c7e;font-size:12px}
@@ -12644,7 +12677,7 @@ async function renderWhatsApp() {
           <button class="wa-iconbtn" onclick="waToggleEmojis()" title="Emojis"><i class="bi bi-emoji-smile"></i></button>
           <button class="wa-iconbtn" onclick="waToggleRapidas()" title="Mensagens rápidas"><i class="bi bi-lightning-charge"></i></button>
           <button class="wa-iconbtn" onclick="document.getElementById('wa-file').click()" title="Anexar arquivo"><i class="bi bi-paperclip"></i></button>
-          <input type="file" id="wa-file" style="display:none" accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx" onchange="waEnviarArquivo(this)" />
+          <input type="file" id="wa-file" style="display:none" multiple accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx" onchange="waEnviarArquivo(this)" />
           <textarea class="txt" id="wa-input" rows="1" placeholder="Digite uma mensagem" oninput="waAutoGrow(this)" onkeydown="waInputKey(event)" onpaste="waColar(event)"></textarea>
           <button class="wa-send" onclick="waEnviar()"><i class="bi bi-send-fill"></i></button>
         </div>
@@ -12653,6 +12686,7 @@ async function renderWhatsApp() {
 
   waMontarEmojis();
   waMontarRapidas();
+  try { if (window.Notification && Notification.permission === 'default') Notification.requestPermission().catch(() => {}); } catch (e) {}
   waRenderStatus();
   waRenderSync(window._wa.sync);  // restaura a barra de sincronização se ainda estiver ativa
   waRenderLista();  // mostra imediatamente as conversas já em memória
@@ -12723,6 +12757,7 @@ function waConectar() {
     socket.on('reaction', d => waOnReaction(d));
     socket.on('message-update', d => waOnMessageUpdate(d));
     socket.on('chat-preview', p => waOnChatPreview(p));
+    socket.on('call', d => waOnChamada(d));
     socket.on('presence', d => waOnPresenca(d));
     // Conversa marcada como resolvida por algum atendente (só registra; não muda a lista de chats).
     socket.on('resolved', () => {});
@@ -12833,7 +12868,7 @@ async function waDesconectar() {
 
 // ---- Abas Tudo / Não lidas ----
 // "Minhas conversas": conversas em que o operador logado enviou mensagem nos últimos dias
-const WA_MINHAS_DIAS = 7;
+const WA_MINHAS_DIAS = 3;
 async function waCarregarMinhas(forcar = false) {
   const st = window._wa.minhas;
   if (!forcar && st && (Date.now() - st.t) < 60000) return;
@@ -13493,7 +13528,7 @@ async function waAbrir(jid) {
   window._wa.novasAbaixo = 0;
   window._wa.jidAtivo = jid;
   window._wa.respondendo = null; waRenderRespondendo();
-  if (window._wa.anexoPendente) waCancelarAnexo();
+  if ((window._wa.anexos || []).length) waCancelarAnexo();
   if (window._waMobile) document.body.classList.add('wa-conv'); // celular: mostra a conversa
   waRenderLista();
   waRenderHeader();
@@ -13980,8 +14015,50 @@ function waOnMessageUpdate(d) {
     return;
   }
   if (d.deleted) msg.deleted = true;
-  if (d.body != null) { msg.body = d.body; msg.edited = d.edited || Math.floor(Date.now() / 1000); }
+  if (d.body != null) { msg.body = d.body; if (!d.chamada) msg.edited = d.edited || Math.floor(Date.now() / 1000); }
   waRenderThread();
+}
+// ---- Ligações (voz / vídeo) recebidas no número do escritório ----
+function waOnChamada(d) {
+  if (!d || !d.jid) return;
+  const chat = waGrupoDoJid(d.jid) || { jid: d.jid, phone: d.phone };
+  if (!chat.phone && d.phone) chat.phone = d.phone;
+  const nome = waNomeChat(chat) || d.nome || waFmtNumero(d.jid, d.phone);
+  const tipo = d.video ? 'Chamada de vídeo' : 'Ligação de voz';
+  const icone = d.video ? 'bi-camera-video-fill' : 'bi-telephone-fill';
+  if (d.status === 'recebendo') {
+    waAvisoChamada(d, nome, tipo, icone);
+    try {
+      if (window.Notification && Notification.permission === 'granted' && document.visibilityState !== 'visible') {
+        const n = new Notification(`${tipo} — ${nome}`, { body: 'Atenda no celular do escritório.', tag: 'wa-call-' + d.id });
+        n.onclick = () => { window.focus(); if (typeof navigate === 'function') navigate('whatsapp'); n.close(); };
+      }
+    } catch (e) {}
+  } else {
+    const el = document.getElementById('wa-aviso-chamada-' + d.id);
+    if (el) el.remove();
+    if (d.status === 'perdida') toast(`${tipo} perdida de ${nome}.`, 'warning');
+  }
+}
+function waAvisoChamada(d, nome, tipo, icone) {
+  if (document.getElementById('wa-aviso-chamada-' + d.id)) return;
+  const el = document.createElement('div');
+  el.id = 'wa-aviso-chamada-' + d.id;
+  el.style.cssText = 'position:fixed;top:16px;right:16px;z-index:10050;background:#fff;border-left:5px solid #25d366;border-radius:10px;box-shadow:0 8px 28px rgba(0,0,0,.25);padding:12px 14px;display:flex;align-items:center;gap:12px;max-width:340px;font-size:13px;animation:waTocar 1s ease-in-out infinite alternate';
+  el.innerHTML = `<i class="bi ${icone}" style="font-size:26px;color:#25d366"></i>
+    <div style="flex:1;min-width:0"><div style="font-weight:700">${esc(tipo)} recebida</div><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(nome)}</div><div style="font-size:11px;color:#667781">Atenda no celular do escritório</div></div>
+    <button class="btn btn-outline btn-sm" title="Abrir a conversa">Abrir</button>
+    <button style="background:none;border:none;font-size:18px;cursor:pointer;color:#667781" title="Fechar">×</button>`;
+  const [btnAbrir, btnFechar] = el.querySelectorAll('button');
+  btnAbrir.onclick = () => { el.remove(); if (document.getElementById('wa-lista')) waAbrir(waJidPrincipal(d.jid)); else { const tel = d.phone || (String(d.jid).endsWith('@s.whatsapp.net') ? String(d.jid).split('@')[0] : ''); if (tel) window._waAbrirPendente = { phone: tel, texto: '' }; navigate('whatsapp'); } };
+  btnFechar.onclick = () => el.remove();
+  if (!document.getElementById('wa-css-chamada')) {
+    const st = document.createElement('style'); st.id = 'wa-css-chamada';
+    st.textContent = '@keyframes waTocar{from{box-shadow:0 8px 28px rgba(0,0,0,.25)}to{box-shadow:0 8px 28px rgba(37,211,102,.55)}}';
+    document.head.appendChild(st);
+  }
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 60000);   // some sozinho depois de 1 minuto
 }
 // Servidor avisou que o resumo da última mensagem de uma conversa mudou
 function waOnChatPreview(p) {
@@ -14127,8 +14204,7 @@ function waAtivarArrastar() {
     if (!window._wa.jidAtivo) { toast('Abra uma conversa antes de soltar o arquivo.', 'warning'); return; }
     const arquivos = [...(e.dataTransfer.files || [])];
     if (!arquivos.length) return;
-    if (arquivos.length === 1) { waPrepararAnexo(arquivos[0]); return; }   // 1 arquivo: prévia + legenda
-    for (const f of arquivos) await waEnviarArquivoDireto(f);              // vários: envia um por um
+    waPrepararAnexo(arquivos);   // prévia de todos (com legenda opcional); enviar manda um por um
   });
 }
 
@@ -14439,11 +14515,20 @@ async function waSalvarAssinatura() {
 async function waEnviar() {
   const input = document.getElementById('wa-input');
   // Se há um anexo aguardando, envia o arquivo usando o texto digitado como legenda
-  if (window._wa.anexoPendente) {
-    const file = window._wa.anexoPendente.file;
-    const nome = window._wa.anexoPendente.nome;
-    waCancelarAnexo();                 // fecha a prévia (o texto continua no campo, vira legenda)
-    await waEnviarArquivoDireto(file, nome);
+  if ((window._wa.anexos || []).length) {
+    // Várias fotos/arquivos: envia um por um, na ordem; a legenda (e o nome do operador) vão no 1º
+    const lista = window._wa.anexos.slice();
+    const legenda = (input?.value || '').trim();
+    window._wa.anexos = []; waRenderAnexo();   // fecha a prévia
+    if (input) { input.value = ''; waAutoGrow(input); }
+    let falhas = 0;
+    for (let i = 0; i < lista.length; i++) {
+      const a = lista[i];
+      const ok = await waEnviarArquivoDireto(a.file, a.nome, { legenda: i === 0 ? legenda : '', semPrefixo: i > 0 });
+      if (!ok) falhas++;
+      if (a.url) { try { URL.revokeObjectURL(a.url); } catch (e) {} }
+    }
+    if (lista.length > 1) toast(falhas ? `${lista.length - falhas} de ${lista.length} enviados.` : `${lista.length} arquivos enviados.`, falhas ? 'warning' : 'success');
     return;
   }
   const txt = (input?.value || '').trim();
@@ -14586,64 +14671,81 @@ function waIniciarResize(e) {
 }
 
 function waEnviarArquivo(inputEl) {
-  const file = inputEl.files && inputEl.files[0];
+  const files = [...((inputEl && inputEl.files) || [])];
   inputEl.value = '';
-  waPrepararAnexo(file);   // mostra prévia + campo de legenda antes de enviar
+  waPrepararAnexo(files);   // mostra prévia + campo de legenda antes de enviar (aceita várias fotos)
 }
 
-// Coloca um arquivo/imagem "em espera" com prévia, para adicionar legenda antes de enviar
-function waPrepararAnexo(file, nomePadrao) {
-  if (!file || !window._wa.jidAtivo) return;
-  if (file.size > 25 * 1024 * 1024) { toast('Arquivo muito grande (máx. 25 MB).', 'warning'); return; }
-  if (window._wa.anexoPendente && window._wa.anexoPendente.url) { try { URL.revokeObjectURL(window._wa.anexoPendente.url); } catch (e) {} }
-  const nome = (file.name && file.name !== 'image.png') ? file.name : (nomePadrao || `colado-${Date.now()}.png`);
-  const ehImg = (file.type || '').startsWith('image/');
-  window._wa.anexoPendente = { file, nome, ehImg, url: ehImg ? URL.createObjectURL(file) : null };
+// Coloca arquivos/imagens "em espera" com prévia, para adicionar legenda antes de enviar.
+// Aceita um arquivo ou uma lista; cada chamada ACRESCENTA à lista (até 30, como no WhatsApp).
+const WA_MAX_ANEXOS = 30;
+function waPrepararAnexo(arquivos, nomePadrao) {
+  if (!window._wa.jidAtivo) return;
+  const lista = (Array.isArray(arquivos) ? arquivos : [arquivos]).filter(Boolean);
+  if (!lista.length) return;
+  const anexos = window._wa.anexos || (window._wa.anexos = []);
+  for (const file of lista) {
+    if (file.size > 25 * 1024 * 1024) { toast(`"${file.name || 'arquivo'}" é muito grande (máx. 25 MB).`, 'warning'); continue; }
+    if (anexos.length >= WA_MAX_ANEXOS) { toast(`Máximo de ${WA_MAX_ANEXOS} arquivos por envio.`, 'warning'); break; }
+    const nome = (file.name && file.name !== 'image.png') ? file.name : (nomePadrao || `colado-${Date.now()}-${anexos.length + 1}.png`);
+    const ehImg = (file.type || '').startsWith('image/');
+    anexos.push({ file, nome, ehImg, url: ehImg ? URL.createObjectURL(file) : null });
+  }
   waRenderAnexo();
   const inp = document.getElementById('wa-input'); if (inp) inp.focus();
 }
 function waRenderAnexo() {
   const el = document.getElementById('wa-anexo'); if (!el) return;
-  const a = window._wa.anexoPendente;
-  if (!a) { el.style.display = 'none'; el.innerHTML = ''; return; }
+  const anexos = window._wa.anexos || [];
+  if (!anexos.length) { el.style.display = 'none'; el.innerHTML = ''; return; }
   el.style.display = 'flex';
-  const mini = a.ehImg ? `<img src="${a.url}" alt="" />` : `<div class="ico"><i class="bi bi-file-earmark-text"></i></div>`;
-  el.innerHTML = `${mini}<div class="an-nome">${esc(a.nome)}<div style="font-size:11px;color:#667781">Escreva uma legenda (opcional) e toque em enviar</div></div><button class="an-x" onclick="waCancelarAnexo()" title="Remover"><i class="bi bi-x-lg"></i></button>`;
+  const mini = (a, i) => `<div class="an-item">${a.ehImg ? `<img src="${a.url}" alt="" title="${esc(a.nome)}" />` : `<div class="ico" title="${esc(a.nome)}"><i class="bi bi-file-earmark-text"></i></div>`}${anexos.length > 1 ? `<button class="rm" title="Tirar este" onclick="waCancelarAnexo(${i})">×</button>` : ''}</div>`;
+  const qtdFotos = anexos.filter(a => a.ehImg).length;
+  const titulo = anexos.length === 1 ? esc(anexos[0].nome)
+    : `${anexos.length} ${qtdFotos === anexos.length ? 'fotos' : 'arquivos'} para enviar`;
+  const dica = anexos.length === 1 ? 'Escreva uma legenda (opcional) e toque em enviar' : 'A legenda (opcional) vai junto com o 1º · toque em enviar para mandar todos';
+  el.innerHTML = `<div class="an-lista">${anexos.map(mini).join('')}</div>
+    <button class="an-mais" title="Adicionar mais fotos/arquivos" onclick="document.getElementById('wa-file').click()"><i class="bi bi-plus-lg"></i></button>
+    <div class="an-nome">${titulo}<div style="font-size:11px;color:#667781">${dica}</div></div>
+    <button class="an-x" onclick="waCancelarAnexo()" title="Remover ${anexos.length > 1 ? 'todos' : ''}"><i class="bi bi-x-lg"></i></button>`;
 }
-function waCancelarAnexo() {
-  const a = window._wa.anexoPendente;
-  if (a && a.url) { try { URL.revokeObjectURL(a.url); } catch (e) {} }
-  window._wa.anexoPendente = null;
+// Tira um anexo da lista (idx) ou todos (sem idx)
+function waCancelarAnexo(idx) {
+  const anexos = window._wa.anexos || [];
+  const tirar = (idx === undefined || idx === null) ? anexos.splice(0) : anexos.splice(idx, 1);
+  tirar.forEach(a => { if (a && a.url) { try { URL.revokeObjectURL(a.url); } catch (e) {} } });
   waRenderAnexo();
 }
 
-// Envia um arquivo/imagem (usado pelo anexo e pelo colar Ctrl+V)
-async function waEnviarArquivoDireto(file, nomePadrao) {
+// Envia um arquivo/imagem (usado pelo anexo e pelo colar Ctrl+V).
+// opts.legenda: texto da legenda (padrão: o que está digitado); opts.semPrefixo: não põe o nome do operador.
+async function waEnviarArquivoDireto(file, nomePadrao, opts) {
+  opts = opts || {};
   if (!file || !window._wa.jidAtivo) return;
   if (file.size > 25 * 1024 * 1024) { toast('Arquivo muito grande (máx. 25 MB).', 'warning'); return; }
   const nome = (file.name && file.name !== 'image.png') ? file.name : (nomePadrao || `colado-${Date.now()}.png`);
-  const legenda = (document.getElementById('wa-input')?.value || '').trim();
-  const captionFinal = ((waDevePrefixarOperador() ? waPrefixoOperador() : '') + legenda).trim() || undefined;
+  const legenda = (opts.legenda !== undefined ? String(opts.legenda || '') : (document.getElementById('wa-input')?.value || '')).trim();
+  const captionFinal = (((!opts.semPrefixo && waDevePrefixarOperador()) ? waPrefixoOperador() : '') + legenda).trim() || undefined;
   try {
     showLoading();
     const dataBase64 = await waFileParaBase64(file);
     const r = await waApi('/send-media', { method: 'POST', body: JSON.stringify({ jid: window._wa.jidAtivo, filename: nome, mimetype: file.type || 'application/octet-stream', dataBase64, caption: captionFinal }) });
     if (r && r.message) { if (r.message.author) window._wa.meuNome = r.message.author; waMarcarMinha(window._wa.jidAtivo); waRegistrarEnviada(r.message); waOnMessage(r.message); }
     const inp = document.getElementById('wa-input'); if (inp) { inp.value = ''; waAutoGrow(inp); }
-  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
+    return true;
+  } catch (e) { toast(`${nome}: ${e.message}`, 'error'); return false; } finally { hideLoading(); }
 }
 
 // Colar (Ctrl+V) imagens/prints direto na conversa
 function waColar(e) {
   const items = (e.clipboardData || window.clipboardData)?.items;
   if (!items || !window._wa.jidAtivo) return;
+  const imgs = [];
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
-    if (it && it.type && it.type.startsWith('image/')) {
-      const file = it.getAsFile();
-      if (file) { e.preventDefault(); waPrepararAnexo(file); return; }  // mostra prévia p/ legenda
-    }
+    if (it && it.type && it.type.startsWith('image/')) { const file = it.getAsFile(); if (file) imgs.push(file); }
   }
+  if (imgs.length) { e.preventDefault(); waPrepararAnexo(imgs); }  // mostra prévia p/ legenda (uma ou várias)
 }
 
 // Baixar arquivo (foto, vídeo, áudio, documento) com o nome original
@@ -15251,7 +15353,8 @@ async function renderProcessoEditar(id) {
 // Editar Renovação de CRAF agrupada (várias armas): mostra as armas do processo e deixa excluir
 // qualquer uma — mas sempre fica ao menos uma.
 function _editRenovMontar(processo, dados) {
-  if (!ehRenovacaoCRAF(processo.TipoProcesso) || !Array.isArray(dados.armaIds) || !dados.armaIds.length) return;
+  if (!Array.isArray(dados.armaIds) || !dados.armaIds.length) return;
+  if (!ehRenovacaoCRAF(processo.TipoProcesso) && !(processo.TipoProcesso === 'Guia de Tráfego' && dados.armaIds.length > 1)) return;
   window._editRenovArmas = dados.armaIds.slice();
   window._editRenovArmasProc = String(processo.id);
   window._editRenovAberto = !STATUS_FECHADOS.includes(processo.Status);
@@ -17929,37 +18032,65 @@ function imprimirOrcamentosEmAberto() {
   const lista = window._orcEmAberto || [];
   if (!lista.length) { toast('Nenhum orçamento com valores em aberto para imprimir.', 'warning'); return; }
   const nomeSituacao = st => st === 'devedor' ? 'Devedor' : st === 'pago_parcial' ? 'Pago Parcial' : 'Em aberto';
-  let totalGeral = 0, totalAberto = 0;
-  const rows = lista.map(o => {
+  // Valor de cada orçamento: total, quanto está em aberto e quanto fica à vista com 5% de desconto
+  // (o 5% vale sobre o valor dos serviços e depois abate o crédito em haver, se houver).
+  const linhas = lista.map(o => {
     const st = statusPagamentoOrcamento(o);
     const pend = parcelasPendentesOrcamento(o);
-    const emAbertoValor = (o.pagamento && o.pagamento.modalidade === 'parcelado') ? (Number(pend.total) || 0) : (Number(o.total) || 0);
-    totalGeral  += Number(o.total) || 0;
-    totalAberto += emAbertoValor;
-    const servicos = (o.itens || []).map(i => `${i.qtd > 1 ? i.qtd + '× ' : ''}${esc(i.tipo)}`).join('<br>');
-    return `<tr>
-      <td>${esc(o.numero || '—')}</td>
-      <td>${fmtDate(o.data)}</td>
-      <td>${esc(o.clienteNome || '—')}</td>
-      <td>${servicos}</td>
-      <td style="text-align:right">${fmtMoeda(o.total)}</td>
-      <td style="text-align:right">${fmtMoeda(emAbertoValor)}</td>
-      <td>${nomeSituacao(st)}</td>
-    </tr>`;
-  }).join('');
+    const parcelado = o.pagamento && o.pagamento.modalidade === 'parcelado';
+    const aberto = parcelado ? (Number(pend.total) || 0) : (Number(o.total) || 0);
+    const avista = parcelado ? Math.round(aberto * 0.95 * 100) / 100 : valorAvistaComCredito(aberto, o.creditoHaver);
+    return { o, st, total: Number(o.total) || 0, aberto, avista };
+  });
+  // Agrupa por cliente (ordem alfabética); dentro do cliente, do orçamento mais antigo ao mais novo
+  const porCliente = {};
+  linhas.forEach(l => {
+    const k = String(l.o.clienteId || l.o.clienteNome || '—');
+    (porCliente[k] = porCliente[k] || { nome: l.o.clienteNome || '—', itens: [] }).itens.push(l);
+  });
+  const grupos = Object.values(porCliente).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  const soma = (arr, k) => arr.reduce((n, l) => n + l[k], 0);
+  let corpo = '';
+  grupos.forEach(g => {
+    g.itens.sort((a, b) => (a.o.data || '').localeCompare(b.o.data || ''));
+    g.itens.forEach((l, i) => {
+      const servicos = (l.o.itens || []).map(it => `${it.qtd > 1 ? it.qtd + '× ' : ''}${esc(it.tipo)}`).join('<br>');
+      corpo += `<tr>
+        ${i === 0 ? `<td rowspan="${g.itens.length}" style="vertical-align:top;font-weight:bold">${esc(g.nome)}${g.itens.length > 1 ? `<div style="font-weight:normal;font-size:8pt">${g.itens.length} orçamentos</div>` : ''}</td>` : ''}
+        <td>${esc(l.o.numero || '—')}</td>
+        <td>${fmtDate(l.o.data)}</td>
+        <td>${servicos}</td>
+        <td style="text-align:right">${fmtMoeda(l.total)}</td>
+        <td style="text-align:right">${fmtMoeda(l.aberto)}</td>
+        <td style="text-align:right">${fmtMoeda(l.avista)}</td>
+        <td>${nomeSituacao(l.st)}</td>
+      </tr>`;
+    });
+    if (g.itens.length > 1) {
+      corpo += `<tr style="background:#f1f5f9">
+        <td colspan="4" style="text-align:right;font-weight:bold">Total de ${esc(g.nome)}</td>
+        <td style="text-align:right;font-weight:bold">${fmtMoeda(soma(g.itens, 'total'))}</td>
+        <td style="text-align:right;font-weight:bold">${fmtMoeda(soma(g.itens, 'aberto'))}</td>
+        <td style="text-align:right;font-weight:bold">${fmtMoeda(soma(g.itens, 'avista'))}</td>
+        <td></td>
+      </tr>`;
+    }
+  });
   const html = `
     <h1>Orçamentos com Valores em Aberto</h1>
-    <p style="text-align:center;font-size:10pt;margin-bottom:16px">Emitido em ${fmtDate(hojeISO())} · ${lista.length} orçamento(s)</p>
+    <p style="text-align:center;font-size:10pt;margin-bottom:16px">Emitido em ${fmtDate(hojeISO())} · ${lista.length} orçamento(s) de ${grupos.length} cliente(s)</p>
     <table>
-      <thead><tr><th>Nº</th><th>Data</th><th>Cliente</th><th>Serviços</th><th style="text-align:right">Total</th><th style="text-align:right">Em aberto</th><th>Situação</th></tr></thead>
-      <tbody>${rows}</tbody>
+      <thead><tr><th>Cliente</th><th>Nº</th><th>Data</th><th>Serviços</th><th style="text-align:right">Total</th><th style="text-align:right">Em aberto</th><th style="text-align:right">À vista (5% desc.)</th><th>Situação</th></tr></thead>
+      <tbody>${corpo}</tbody>
       <tr>
-        <td colspan="4" style="text-align:right;font-weight:bold">Totais</td>
-        <td style="text-align:right;font-weight:bold">${fmtMoeda(totalGeral)}</td>
-        <td style="text-align:right;font-weight:bold">${fmtMoeda(totalAberto)}</td>
+        <td colspan="4" style="text-align:right;font-weight:bold">Totais gerais</td>
+        <td style="text-align:right;font-weight:bold">${fmtMoeda(soma(linhas, 'total'))}</td>
+        <td style="text-align:right;font-weight:bold">${fmtMoeda(soma(linhas, 'aberto'))}</td>
+        <td style="text-align:right;font-weight:bold">${fmtMoeda(soma(linhas, 'avista'))}</td>
         <td></td>
       </tr>
-    </table>`;
+    </table>
+    <p style="font-size:8pt;margin-top:8px">À vista (5% desc.): valor em aberto com 5% de desconto para pagamento à vista (quando há crédito em haver, o desconto vale sobre o valor dos serviços e depois o crédito é abatido).</p>`;
   imprimirDocumento(html, 'Orçamentos com Valores em Aberto');
 }
 
@@ -18204,7 +18335,7 @@ function sortDemandas(col) {
 function _cardResumoOperador(op, processos, demandas, orcamentos, opts = {}) {
   const mostrarValorTotal = opts.mostrarValorTotal !== false;
   const somaProc = arr => arr.reduce((s, p) => s + (Number(p.ValorProcesso) || 0), 0);
-  const valorDemanda = d => { const o = orcamentos.find(x => String(x.id) === String(d.orcamentoId)); return o ? (Number(o.total) || 0) : (Number(d.total) || 0); };
+  const valorDemanda = d => { const o = orcamentos.find(x => String(x.id) === String(d.orcamentoId)); if (o && demandaFoiDesmembrada(d)) return valoresDemandaItens(d.itens, o).total; return o ? (Number(o.total) || 0) : (Number(d.total) || 0); };
   // Extra projetado dos processos de um bucket, conforme as taxas/percentuais do operador
   const somaExtraProc = arr => arr.reduce((s, p) => s + extraProcesso(p, orcamentos, demandas, op), 0);
   // Extra projetado de uma demanda (ainda sem processos criados), a partir dos itens do orçamento
@@ -18215,7 +18346,7 @@ function _cardResumoOperador(op, processos, demandas, orcamentos, opts = {}) {
       const taxa  = TAXAS_PROCESSO[item.tipo] || 0;
       const fr    = fracaoExtraProcesso(item.tipo, op);
       let soma = 0;
-      for (let i = 0; i < (Number(item.qtd) || 1); i++) soma += Math.max(0, valorOrcPosicao(item.tipo, i, item.valor) - taxa);
+      for (let i = 0; i < (Number(item.qtd) || 1); i++) soma += Math.max(0, valorOrcPosicao(item.tipo, (Number(item.posInicial) || 0) + i, item.valor) - taxa);
       return s + soma * ratio * fr;
     }, 0);
   };
@@ -18359,19 +18490,28 @@ async function renderControleDemandas() {
           </select>` : '';
 
       const _2fa = demandaTem2fa(d);
+      const _naoAbertos = _unidadesNaoAbertasDemanda(d, processos).reduce((n, u) => n + u.restantes, 0);
+      const _podeDesm = d.status !== 'Concluída' && _naoAbertos > 0;
+      const _desm = demandaFoiDesmembrada(d);
+      const _totalHtml = (orcDemanda && _desm)
+        ? (() => { const v = valoresDemandaItens(d.itens, orcDemanda); return `<span title="${esc(textoValoresDemanda(v))}">${fmtMoeda(v.total)}</span><div style="font-size:10.5px;font-weight:400;color:var(--text-muted)">do orçamento: ${fmtTotalOrc(orcDemanda)}</div>`; })()
+        : (orcDemanda ? fmtTotalOrc(orcDemanda) : fmtMoeda(d.total));
       return `<tr>
-        <td style="font-weight:700;white-space:nowrap">${esc(d.numero||'—')}</td>
+        <td style="font-weight:700;white-space:nowrap">${esc(d.numero||'—')}${badgeDesmembramentoDemanda(d)}</td>
         <td style="white-space:nowrap;font-size:12px">${esc(d.orcamentoNumero||'—')}</td>
         <td style="text-align:center">${_2fa ? '<span class="badge badge-blue" title="Verificação em 2 etapas ativa"><i class="bi bi-shield-lock-fill"></i></span>' : '<span style="color:var(--text-muted)">—</span>'}</td>
         <td>${esc(d.clienteNome||'—')}</td>
         <td style="white-space:nowrap;font-size:12px">${fmtDate(d.dataCriacao)}</td>
         <td style="font-size:12px">${progItems}</td>
-        <td style="white-space:nowrap;font-weight:600">${orcDemanda ? fmtTotalOrc(orcDemanda) : fmtMoeda(d.total)}</td>
+        <td style="white-space:nowrap;font-weight:600">${_totalHtml}</td>
         <td>${statusBadge}</td>
         <td>${d.operador ? `<span class="badge badge-blue">${esc(d.operador)}</span>` : '<span style="color:var(--text-muted)">—</span>'}</td>
         <td style="white-space:nowrap;font-size:12px">${d.dataDelegacao ? fmtDate(d.dataDelegacao) : '<span style="color:var(--text-muted)">—</span>'}</td>
         <td>${delegarOpts}</td>
-        <td><button class="btn btn-ghost btn-sm" onclick="excluirDemanda('${d.id}')" title="Excluir Demanda"><i class="bi bi-trash" style="color:var(--danger)"></i></button></td>
+        <td style="white-space:nowrap">${_podeDesm
+          ? `<button class="btn btn-outline btn-sm" onclick="abrirDesmembrarDemanda('${d.id}')" title="Separar processos ainda não abertos (${_naoAbertos}) em outra demanda"><i class="bi bi-diagram-3 me-1"></i>Desmembrar</button>`
+          : `<button class="btn btn-outline btn-sm" disabled title="${d.status === 'Concluída' ? 'Demanda concluída' : 'Todos os processos desta demanda já foram abertos'}"><i class="bi bi-diagram-3 me-1"></i>Desmembrar</button>`}
+          <button class="btn btn-ghost btn-sm" onclick="excluirDemanda('${d.id}')" title="Excluir Demanda"><i class="bi bi-trash" style="color:var(--danger)"></i></button></td>
       </tr>`;
     }).join('');
 
@@ -18480,6 +18620,242 @@ async function excluirDemanda(demandaId) {
     const arr = (Array.isArray(lista) ? lista : []).filter(d => String(d.id) !== String(demandaId));
     await App.graph._writeFile('demandas', arr);
     toast('Demanda excluída.', 'success');
+    await renderControleDemandas();
+  } catch(e) { toast(e.message, 'error'); } finally { hideLoading(); }
+}
+
+// ============================================================
+// DESMEMBRAR DEMANDA — separa processos ainda não abertos numa nova demanda,
+// ligada ao MESMO orçamento. O valor de cada processo segue o orçamento:
+// desconto manual e 5% à vista (quando houver) proporcionais, e o crédito em
+// haver abatido na proporção do valor dos processos.
+// ============================================================
+function demandaFoiDesmembrada(d) { return !!(d && (d.desmembradaDe || (Array.isArray(d.desmembramentos) && d.desmembramentos.length))); }
+function badgeDesmembramentoDemanda(d) {
+  if (!d) return '';
+  const est = 'margin-left:6px;background:#ede9fe;color:#6d28d9;font-weight:600';
+  let html = '';
+  if (Array.isArray(d.desmembramentos) && d.desmembramentos.length) {
+    const nums = d.desmembramentos.map(x => x.numero).filter(Boolean).join(', ');
+    html += `<span class="badge" style="${est}" title="Desmembrada em: ${esc(nums)}"><i class="bi bi-diagram-3"></i> Desmembrada (${d.desmembramentos.length})</span>`;
+  }
+  if (d.desmembradaDe) {
+    html += `<span class="badge" style="${est}" title="Criada ao desmembrar a demanda ${esc(d.desmembradaDeNumero || '')}"><i class="bi bi-diagram-3"></i> de ${esc(d.desmembradaDeNumero || '—')}</span>`;
+  }
+  return html;
+}
+// Unidades (processos) de cada item que ainda não foram abertas
+function _unidadesNaoAbertasDemanda(d, processos) {
+  return (d && d.itens || []).map((item, idx) => {
+    const criados = (processos || []).filter(p => p.demandaId && String(p.demandaId) === String(d.id) && p.TipoProcesso === item.tipo).reduce((n, p) => n + qtdItensProcesso(p), 0);
+    return { idx, item, criados, restantes: Math.max(0, (Number(item.qtd) || 0) - criados) };
+  });
+}
+// Valor bruto de "qtd" unidades de um item a partir da posição "pos" (regra 1º/demais)
+function _brutoUnidades(tipo, valor, pos, qtd) {
+  let t = 0;
+  for (let i = 0; i < qtd; i++) t += valorOrcPosicao(tipo, pos + i, valor);
+  return Math.round(t * 100) / 100;
+}
+// Aplica ao valor bruto os descontos do orçamento, de forma proporcional
+function _valoresComDescontosOrc(bruto, orc) {
+  const r2 = x => Math.round(x * 100) / 100;
+  const itens = (orc && orc.itens) || [];
+  const gross = itens.reduce((s, i) => s + (Number(i.subtotal != null ? i.subtotal : (i.qtd * i.valor)) || 0), 0);
+  const fatorManual = (orc && gross > 0) ? _totalOrcSemCredito(orc) / gross : 1;
+  const aposManual = bruto * fatorManual;
+  const tem5 = !!(orc && orc.pagamento && orc.pagamento.modalidade === 'avista' && orc.pagamento.desconto5);
+  const desc5 = tem5 ? aposManual * 0.05 : 0;
+  const credito = (orc && gross > 0) ? (Number(orc.creditoHaver) || 0) * bruto / gross : 0;
+  return { bruto: r2(bruto), descontoManual: r2(bruto - aposManual), desconto5: r2(desc5), credito: r2(credito), total: r2(Math.max(0, aposManual - desc5 - credito)) };
+}
+// Valores (bruto, descontos, crédito e total) de uma lista de itens de demanda
+function valoresDemandaItens(itens, orc) {
+  const bruto = (itens || []).reduce((s, it) => s + _brutoUnidades(it.tipo, it.valor, Number(it.posInicial) || 0, Number(it.qtd) || 0), 0);
+  return _valoresComDescontosOrc(bruto, orc);
+}
+function textoValoresDemanda(v) {
+  const partes = [`Valor dos processos: ${fmtMoeda(v.bruto)}`];
+  if (Math.abs(v.descontoManual) > 0.004) partes.push(`Desconto: −${fmtMoeda(v.descontoManual)}`);
+  if (v.desconto5 > 0.004) partes.push(`5% à vista: −${fmtMoeda(v.desconto5)}`);
+  if (v.credito > 0.004) partes.push(`Crédito em haver: −${fmtMoeda(v.credito)}`);
+  partes.push(`Total: ${fmtMoeda(v.total)}`);
+  return partes.join(' · ');
+}
+// Divide os itens: "mover" = [{ idx, qtd }]. As unidades movidas são as ÚLTIMAS posições do item
+// (as primeiras ficam na demanda original, onde estão os processos já abertos).
+function dividirItensDemanda(itens, mover) {
+  const orig = (itens || []).map(it => ({ ...it }));
+  const novos = [];
+  (mover || []).forEach(({ idx, qtd }) => {
+    const it = orig[idx];
+    const n = Math.min(Number(qtd) || 0, Number(it && it.qtd) || 0);
+    if (!it || n < 1) return;
+    const q = Number(it.qtd) || 0;
+    const pos0 = Number(it.posInicial) || 0;
+    const novo = { ...it, qtd: n, posInicial: pos0 + q - n, subtotal: _brutoUnidades(it.tipo, it.valor, pos0 + q - n, n) };
+    novos.push(novo);
+    it.qtd = q - n;
+    it.subtotal = _brutoUnidades(it.tipo, it.valor, pos0, q - n);
+  });
+  return { restantes: orig.filter(it => (Number(it.qtd) || 0) > 0), novos };
+}
+
+async function abrirDesmembrarDemanda(demandaId) {
+  if (!isAdminUser()) { toast('Apenas administradores podem desmembrar demandas.', 'error'); return; }
+  showLoading();
+  try {
+    const [demRaw, processos, orcRaw] = await Promise.all([
+      App.graph._readFile('demandas').catch(() => []),
+      App.getProcessos(),
+      App.graph._readFile('orcamentos').catch(() => []),
+    ]);
+    const d = (Array.isArray(demRaw) ? demRaw : []).find(x => String(x.id) === String(demandaId));
+    if (!d) throw new Error('Demanda não encontrada.');
+    if (d.status === 'Concluída') { toast('Esta demanda já está concluída.', 'info'); return; }
+    const orc = (Array.isArray(orcRaw) ? orcRaw : []).find(o => String(o.id) === String(d.orcamentoId)) || null;
+    const unid = _unidadesNaoAbertasDemanda(d, processos);
+    const disp = unid.filter(u => u.restantes > 0);
+    if (!disp.length) { toast('Todos os processos desta demanda já foram abertos — não há o que desmembrar.', 'info'); return; }
+    const totalCriados = unid.reduce((n, u) => n + u.criados, 0);
+    window._desmembrar = { demandaId: String(d.id), d, orc, unid, totalCriados };
+    const linhas = disp.map(u => {
+      const it = u.item;
+      const umaSo = u.restantes === 1;
+      const campo = umaSo
+        ? `<label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer"><input type="checkbox" id="dsm-q-${u.idx}" onchange="_desmembrarPrevia()"> Desmembrar</label>`
+        : `<label style="font-size:12px;color:var(--text-muted)">Quantos desmembrar</label><input type="number" id="dsm-q-${u.idx}" min="0" max="${u.restantes}" value="0" style="width:80px" oninput="_desmembrarPrevia()">`;
+      return `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:8px;flex-wrap:wrap">
+        <div>
+          <div style="font-weight:600;font-size:13px">${esc(it.tipo)}</div>
+          <div style="font-size:12px;color:var(--text-muted)">${u.restantes} não aberto(s) de ${it.qtd}${u.criados ? ` · ${u.criados} já aberto(s) (ficam na demanda original)` : ''} · ${esc(textoRegraValorOrc(it.tipo, it.valor || 0))}</div>
+          <div id="dsm-v-${u.idx}" style="font-size:12px;color:#6d28d9;margin-top:2px"></div>
+        </div>
+        <div>${campo}</div>
+      </div>`;
+    }).join('');
+    document.getElementById('modal-desmembrar')?.remove();
+    const modal = document.createElement('div');
+    modal.id = 'modal-desmembrar';
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+    modal.innerHTML = `
+      <div style="background:#fff;border-radius:12px;padding:22px;max-width:640px;width:100%;max-height:88vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.25)">
+        <h3 style="margin:0 0 4px;font-size:16px"><i class="bi bi-diagram-3 me-2" style="color:#6d28d9"></i>Desmembrar Demanda ${esc(d.numero || '')}</h3>
+        <p style="font-size:12.5px;color:var(--text-muted);margin:0 0 12px">${esc(d.clienteNome || '')} · Orçamento ${esc(d.orcamentoNumero || '—')}. Escolha os processos <strong>ainda não abertos</strong> que vão para uma nova demanda. A nova demanda continua ligada ao mesmo orçamento.</p>
+        ${linhas}
+        <div id="dsm-previa" style="background:#f5f3ff;border:1px solid #ddd6fe;border-radius:8px;padding:10px 12px;font-size:12.5px;margin-top:6px"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+          <button class="btn btn-outline btn-sm" onclick="document.getElementById('modal-desmembrar').remove()">Cancelar</button>
+          <button class="btn btn-primary btn-sm" id="dsm-ok" onclick="confirmarDesmembrarDemanda()"><i class="bi bi-diagram-3 me-1"></i>Desmembrar</button>
+        </div>
+      </div>`;
+    modal.addEventListener('click', e => { if (e.target === modal) modal.remove(); });
+    document.body.appendChild(modal);
+    _desmembrarPrevia();
+  } catch(e) { toast(e.message, 'error'); } finally { hideLoading(); }
+}
+// Quantidades escolhidas na janela: [{ idx, qtd }]
+function _desmembrarEscolhas() {
+  const ctx = window._desmembrar;
+  if (!ctx) return [];
+  return ctx.unid.filter(u => u.restantes > 0).map(u => {
+    const el = document.getElementById(`dsm-q-${u.idx}`);
+    let q = !el ? 0 : (el.type === 'checkbox' ? (el.checked ? 1 : 0) : (parseInt(el.value) || 0));
+    q = Math.max(0, Math.min(u.restantes, q));
+    return { idx: u.idx, qtd: q };
+  }).filter(x => x.qtd > 0);
+}
+function _desmembrarPrevia() {
+  const ctx = window._desmembrar;
+  const box = document.getElementById('dsm-previa');
+  if (!ctx || !box) return;
+  const esc5 = _desmembrarEscolhas();
+  const { restantes, novos } = dividirItensDemanda(ctx.d.itens, esc5);
+  ctx.unid.forEach(u => { const el = document.getElementById(`dsm-v-${u.idx}`); if (el) el.textContent = ''; });
+  novos.forEach((it, k) => {
+    const el = document.getElementById(`dsm-v-${esc5[k].idx}`);
+    if (el) el.textContent = `${it.qtd} processo(s) → ${fmtMoeda(valoresDemandaItens([it], ctx.orc).total)}`;
+  });
+  const btn = document.getElementById('dsm-ok');
+  if (!novos.length) { box.innerHTML = '<i class="bi bi-info-circle me-1"></i>Escolha ao menos um processo para desmembrar.'; if (btn) btn.disabled = true; return; }
+  const vNova = valoresDemandaItens(novos, ctx.orc);
+  const vOrig = valoresDemandaItens(restantes, ctx.orc);
+  const tudo = !restantes.length;
+  if (btn) btn.disabled = tudo;
+  const linha = (rot, v, neg) => v > 0.004 ? `<div style="display:flex;justify-content:space-between"><span>${rot}</span><span>${neg ? '−' : ''}${fmtMoeda(v)}</span></div>` : '';
+  box.innerHTML = `<div style="font-weight:700;margin-bottom:4px">Nova demanda (${novos.reduce((n, it) => n + it.qtd, 0)} processo(s))</div>
+    ${linha('Valor dos processos', vNova.bruto)}
+    ${Math.abs(vNova.descontoManual) > 0.004 ? `<div style="display:flex;justify-content:space-between"><span>Desconto do orçamento (proporcional)</span><span>${vNova.descontoManual >= 0 ? '−' : '+'}${fmtMoeda(Math.abs(vNova.descontoManual))}</span></div>` : ''}
+    ${linha('Desconto de 5% (pagamento à vista)', vNova.desconto5, true)}
+    ${linha('Crédito em haver (proporcional)', vNova.credito, true)}
+    <div style="display:flex;justify-content:space-between;font-weight:700;border-top:1px solid #ddd6fe;margin-top:4px;padding-top:4px"><span>Total da nova demanda</span><span>${fmtMoeda(vNova.total)}</span></div>
+    <div style="display:flex;justify-content:space-between;color:var(--text-muted);margin-top:2px"><span>Fica na demanda ${esc(ctx.d.numero || '')}</span><span>${fmtMoeda(vOrig.total)}</span></div>
+    ${tudo ? '<div style="color:#b91c1c;margin-top:6px"><i class="bi bi-exclamation-triangle-fill me-1"></i>Não dá para levar todos os processos: a demanda original ficaria vazia. Deixe ao menos um nela.</div>' : ''}`;
+}
+async function confirmarDesmembrarDemanda() {
+  const ctx = window._desmembrar;
+  if (!ctx) return;
+  const escolhas = _desmembrarEscolhas();
+  if (!escolhas.length) { toast('Escolha ao menos um processo para desmembrar.', 'warning'); return; }
+  showLoading();
+  try {
+    const [demRaw, processos] = await Promise.all([App.graph._readFile('demandas').catch(() => []), App.getProcessos()]);
+    const arr = Array.isArray(demRaw) ? demRaw : [];
+    const i = arr.findIndex(x => String(x.id) === ctx.demandaId);
+    if (i < 0) throw new Error('Demanda não encontrada.');
+    const d = arr[i];
+    // Confere de novo (alguém pode ter aberto processo nesse meio tempo)
+    const unid = _unidadesNaoAbertasDemanda(d, processos);
+    for (const e of escolhas) {
+      const u = unid[e.idx];
+      if (!u || u.item.tipo !== (ctx.d.itens[e.idx] || {}).tipo || e.qtd > u.restantes) throw new Error('A demanda mudou enquanto a janela estava aberta. Feche e abra de novo.');
+    }
+    const { restantes, novos } = dividirItensDemanda(d.itens, escolhas);
+    if (!novos.length) throw new Error('Nada para desmembrar.');
+    if (!restantes.length) throw new Error('A demanda original não pode ficar vazia.');
+    const orcRaw = await App.graph._readFile('orcamentos').catch(() => []);
+    const orc = (Array.isArray(orcRaw) ? orcRaw : []).find(o => String(o.id) === String(d.orcamentoId)) || null;
+    const hoje = hojeISO();
+    const usados = new Set(arr.map(x => String(x.numero || '')));
+    let seq = (d.desmembramentos || []).length + 1;
+    while (usados.has(`${d.numero || 'D'}-${seq}`)) seq++;
+    const numero = `${d.numero || 'D'}-${seq}`;
+    const vNova = valoresDemandaItens(novos, orc);
+    const nova = {
+      id: `${Date.now()}${Math.random().toString(36).substr(2, 6)}`,
+      numero,
+      orcamentoId:     d.orcamentoId,
+      orcamentoNumero: d.orcamentoNumero,
+      orcamentoData:   d.orcamentoData,
+      clienteId:       d.clienteId,
+      clienteNome:     d.clienteNome,
+      itens:           novos,
+      desconto:        0,
+      total:           vNova.total,
+      valoresDesmembramento: vNova,
+      status:          'Aguardando Delegação',
+      operador:        null,
+      dataCriacao:     hoje,
+      criadoPor:       getCurrentUserName(),
+      dataDelegacao:   null,
+      delegadoPor:     null,
+      desmembradaDe:   String(d.id),
+      desmembradaDeNumero: d.numero || '',
+    };
+    arr[i] = {
+      ...d,
+      itens: restantes,
+      itensAntesDesmembrar: d.itensAntesDesmembrar || d.itens,
+      total: valoresDemandaItens(restantes, orc).total,
+      desmembramentos: [...(d.desmembramentos || []), { demandaId: nova.id, numero, data: hoje, por: getCurrentUserName(), itens: novos.map(it => ({ tipo: it.tipo, qtd: it.qtd })) }],
+    };
+    arr.push(nova);
+    await App.graph._writeFile('demandas', arr);
+    try { await registrarMovimentacao('Demanda desmembrada', `${d.numero || ''} → ${numero} (${novos.map(it => `${it.qtd}× ${it.tipo}`).join(', ')}) — ${d.clienteNome || ''}`, d.clienteId); } catch(e) {}
+    document.getElementById('modal-desmembrar')?.remove();
+    window._desmembrar = null;
+    await verificarConclusaoDemanda(d.id);
+    toast(`Demanda ${numero} criada com ${novos.reduce((n, it) => n + it.qtd, 0)} processo(s) (${fmtMoeda(vNova.total)}). Delegue-a a um operador.`, 'success');
     await renderControleDemandas();
   } catch(e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
@@ -18600,7 +18976,7 @@ async function renderMinhasDemandas() {
         const eCascataTipo = ['Guia de Tráfego', 'Segunda via de CRAF'].includes(item.tipo) || eCraf;
         const usaCascata = eCascataTipo && restantes > 1 && d.status === 'Aberta';
         // Valor do próximo processo (CRAF: 1º = R$450, demais = R$300)
-        const valUnitProx = valorOrcPosicao(item.tipo, criados, item.valor || 0);
+        const valUnitProx = valorOrcPosicao(item.tipo, (Number(item.posInicial) || 0) + criados, item.valor || 0);
         const valorTxt = textoRegraValorOrc(item.tipo, item.valor || 0);
         const obsBtn = item.obs ? `<button class="btn btn-ghost btn-sm" style="padding:0 2px" title="${esc(item.obs)}"><i class="bi bi-eye" style="color:var(--accent)"></i></button>` : '';
         return `<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--border);gap:12px;flex-wrap:wrap">
@@ -18625,7 +19001,7 @@ async function renderMinhasDemandas() {
       const podeReabrir = d.status !== 'Aberta' && temIncompleto;
       return `<div class="card" style="margin-bottom:16px">
         <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
-          <h3 style="margin:0"><i class="bi bi-clipboard-check me-2"></i>Demanda ${esc(d.numero||'—')} <span style="font-size:12px;font-weight:400;color:var(--text-muted)">— criada em ${fmtDate(d.dataCriacao)}</span></h3>
+          <h3 style="margin:0"><i class="bi bi-clipboard-check me-2"></i>Demanda ${esc(d.numero||'—')}${badgeDesmembramentoDemanda(d)} <span style="font-size:12px;font-weight:400;color:var(--text-muted)">— criada em ${fmtDate(d.dataCriacao)}</span></h3>
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
             ${podeReabrir ? `<button class="btn btn-outline btn-sm" style="color:#d97706;border-color:#fcd34d" onclick="reabrirDemanda('${d.id}')" title="Esta demanda ficou encerrada mas ainda falta criar algum processo"><i class="bi bi-arrow-counterclockwise me-1"></i>Reabrir demanda</button>` : ''}
             <span style="font-size:12px;color:var(--text-muted)">Orçamento ${esc(d.orcamentoNumero||'—')} · ${esc(d.clienteNome||'—')}</span>
@@ -18757,6 +19133,36 @@ async function abrirCascataDemanda(demandaId, itemIdx) {
   } catch(e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
 
+// Agrupa as linhas de Guia de Tráfego da cascata: mesmo acervo + mesmo tipo de guia + mesmo local
+// (clube de tiro no Tiro Esportivo / Caça-Treinamento Tiro; cidade/UF na Caça) + mesmo endereço de origem.
+// As armas podem ser diferentes. Mudança de acervo, manutenção ou guia sem local ficam sozinhas.
+function chaveGrupoGuia(l) {
+  const d = l.dadosEsp || {};
+  const tipo = l.tipoGuia || d.tipoGuia || '';
+  const acervo = String(l.arma || '').split('|')[1] || '';
+  const n = v => _vipNorm(String(v || ''));
+  let local = '';
+  if (tipo === 'Tiro Esportivo' || tipo === 'Caça-Treinamento Tiro') local = n(d.nomeClube) || n(d.crClube);
+  else if (tipo === 'Caça') local = n(d.cidadeGuia) ? n(d.cidadeGuia) + '/' + n(d.ufGuia) : '';
+  if (!acervo || !local) return null;
+  return [acervo, tipo, local, n(d.endOrigemGuia)].join('|');
+}
+function agruparGuiasCascata(linhas) {
+  const grupos = [];
+  const porChave = {};
+  (linhas || []).forEach(l => {
+    const k = chaveGrupoGuia(l);
+    const aid = String(l.arma || '').split('|')[0];
+    // a mesma arma duas vezes para o mesmo local vira outra guia
+    const g = k && (porChave[k] || []).find(gr => !gr.some(x => String(x.arma || '').split('|')[0] === aid));
+    if (g) { g.push(l); return; }
+    const novo = [l];
+    grupos.push(novo);
+    if (k) (porChave[k] = porChave[k] || []).push(novo);
+  });
+  return grupos;
+}
+
 async function criarProcessosCascata() {
   const ctx = window._cascataDemanda;
   if (!ctx) return;
@@ -18816,12 +19222,14 @@ async function criarProcessosCascata() {
       paraCriar.forEach(l => { const ac = String(l.arma).split('|')[1] || 'Sem acervo'; (porAcervo[ac] = porAcervo[ac] || []).push(l); });
       grupos = Object.values(porAcervo);
     }
+    // Guia de Tráfego: armas do mesmo acervo indo para o mesmo local ficam num processo só
+    if (eGuia) grupos = agruparGuiasCascata(paraCriar);
 
     showLoading();
     const cliente = await App.graph.getItem(CONFIG.listas.clientes, d.clienteId);
     const docsCli = eCraf ? (await App.getDocumentos()).filter(x => String(x.ClienteId) === String(d.clienteId)) : [];
     const hoje = hojeISO();
-    let idxGlobal = criados;   // posição para o valor do CRAF (1º = R$450, demais = R$300)
+    let idxGlobal = (Number(item.posInicial) || 0) + criados;   // posição para o valor do CRAF (1º = R$450, demais = R$300); demanda desmembrada começa onde a original parou
     for (const grupo of grupos) {
       if (eCraf) {
         const acervo = String(grupo[0].arma).split('|')[1] || '';
@@ -18849,8 +19257,14 @@ async function criarProcessosCascata() {
         continue;
       }
       const linha = grupo[0];
-      const valorProc = valorOrcPosicao(item.tipo, idxGlobal, item.valor);
-      const dadosEsp = linha.dadosEsp || { armaId: linha.arma };
+      let valorProc = valorOrcPosicao(item.tipo, idxGlobal, item.valor);
+      const dadosEsp = { ...(linha.dadosEsp || { armaId: linha.arma }) };
+      if (grupo.length > 1) {
+        // Guia agrupada: valor = soma das guias (uma por arma); a lista de armas fica em "armaIds"
+        for (let k = 1; k < grupo.length; k++) valorProc += valorOrcPosicao(item.tipo, idxGlobal + k, item.valor);
+        dadosEsp.armaIds = grupo.map(l => l.arma);
+        dadosEsp.acervo = String(linha.arma).split('|')[1] || '';
+      }
       const checklist = buildChecklistItems(item.tipo, eGuia ? (linha.tipoGuia || null) : null);
       const fields = {
         Title:        `${item.tipo} — ${cliente.Title || ''}`,
@@ -18868,13 +19282,15 @@ async function criarProcessosCascata() {
         HistoricoStatus: JSON.stringify([{ data: new Date().toLocaleDateString('pt-BR'), hora: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), status: 'Parado', usuario: getCurrentUserName() }]),
       };
       await App.graph.createItem(CONFIG.listas.processos, fields);
-      idxGlobal++;
+      idxGlobal += grupo.length;
     }
     App.invalidateCache('processos');
     document.getElementById('modal-cascata-demanda')?.remove();
     toast(eCraf && grupos.length < paraCriar.length
       ? `${grupos.length} processo(s) criado(s) com ${paraCriar.length} arma(s), agrupadas por acervo.`
-      : `${paraCriar.length} processo(s) criado(s).`, 'success');
+      : eGuia && grupos.length < paraCriar.length
+        ? `${grupos.length} processo(s) de Guia criado(s) com ${paraCriar.length} arma(s) — armas do mesmo acervo para o mesmo local ficaram juntas.`
+        : `${paraCriar.length} processo(s) criado(s).`, 'success');
     await verificarConclusaoDemanda(demandaId);
     await renderMinhasDemandas();
   } catch(e) { toast(e.message, 'error'); } finally { hideLoading(); }
@@ -21840,9 +22256,31 @@ async function importarHabitualidades(clienteId) {
   window._habImport = { clienteId, arquivos: arquivos.map(a => {
     const novos = a.registros.filter(x => !chaves.has(_habChave(x)));
     const cpfOk = !a.cpf || !cpfCli || String(a.cpf).replace(/\D/g, '') === cpfCli;
-    return { ...a, novos, cpfOk, marcado: cpfOk && novos.length > 0 };
+    const faltando = _habFaltandoNoArquivo(doc ? doc.registros : [], a);
+    return { ...a, novos, faltando, cpfOk, marcado: cpfOk && novos.length > 0 };
   }) };
   _habRenderImport();
+  const totFalt = window._habImport.arquivos.reduce((n, a) => n + a.faltando.length, 0);
+  if (totFalt) toast(`Atenção: ${totFalt} habitualidade(s) já cadastrada(s) não constam no(s) arquivo(s) — veja a lista na janela.`, 'warning');
+}
+// Habitualidades já cadastradas (do mesmo clube do arquivo) que NÃO aparecem no arquivo novo.
+// Só olha o período que o arquivo cobre (da 1ª data do arquivo até a emissão / última data),
+// e compara por data + hora + SIGMA (o texto do evento pode mudar um pouco entre emissões).
+function _habFaltandoNoArquivo(existentes, arq) {
+  const regsArq = (arq && arq.registros) || [];
+  if (!regsArq.length || !(existentes || []).length) return [];
+  const chave = (r) => [r.data, r.hora || '', String(r.sigma || '').replace(/\D/g, '')].join('|');
+  const noArquivo = new Set(regsArq.map(chave));
+  const datas = regsArq.map(r => r.data).filter(Boolean).sort();
+  const ini = datas[0] || '';
+  const fim = normISO(arq.emissao || '') || datas[datas.length - 1] || '';
+  const clubeArq = _vipNorm(arq.clube || '');
+  return existentes.filter(r => {
+    const mesmaOrigem = clubeArq ? _vipNorm(r.clube || '') === clubeArq : (r.arquivo && r.arquivo === arq.nome);
+    if (!mesmaOrigem) return false;
+    if (!r.data || (ini && r.data < ini) || (fim && r.data > fim)) return false;
+    return !noArquivo.has(chave(r));
+  }).sort((x, y) => ((x.data || '') + (x.hora || '')).localeCompare((y.data || '') + (y.hora || '')));
 }
 function _habRenderImport() {
   const st = window._habImport; if (!st) return;
@@ -21860,6 +22298,12 @@ function _habRenderImport() {
         <div><a href="${esc(a.webUrl || '#')}" target="_blank" rel="noopener" onclick="event.stopPropagation()"><strong>${esc(a.nome)}</strong></a></div>
         <div style="font-size:12px;color:var(--text-muted)">${esc(a.clube || 'Clube não identificado')}${a.emissao ? ' · emitido em ' + fmtDate(a.emissao) : ''} · ${a.registros.length} registro(s) · <strong style="color:${a.novos.length ? 'var(--success)' : 'var(--text-muted)'}">${a.novos.length} novo(s)</strong></div>
         ${a.cpfOk ? '' : `<div style="font-size:12px;color:#b91c1c;margin-top:2px"><i class="bi bi-exclamation-triangle-fill"></i> CPF do documento (${esc(a.cpf)}) diferente do CPF do cliente — ${esc(a.nome ? '' : '')}confira antes de importar.</div>`}
+        ${(a.faltando || []).length ? `<div style="font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;padding:6px 8px;margin-top:6px" onclick="event.preventDefault();event.stopPropagation()">
+          <div style="font-weight:700"><i class="bi bi-exclamation-triangle-fill"></i> ${a.faltando.length} habitualidade(s) já cadastrada(s) não consta(m) neste arquivo:</div>
+          <table style="width:100%;font-size:11.5px;margin-top:4px"><thead><tr><th style="text-align:left">Data e hora</th><th style="text-align:left">SIGMA</th><th style="text-align:left">Calibre</th><th style="text-align:left">Evento</th><th style="text-align:left">Veio do arquivo</th></tr></thead>
+          <tbody>${a.faltando.map(f => `<tr><td style="white-space:nowrap">${fmtDate(f.data)} ${esc(f.hora || '')}</td><td>${esc(f.sigma || '—')}</td><td>${esc(f.calibre || '—')}</td><td>${esc(f.evento || '')}</td><td>${esc(f.arquivo || '—')}</td></tr>`).join('')}</tbody></table>
+          <div style="margin-top:4px;color:#78350f">Elas continuam no sistema. Confira com o clube se foram retiradas do registro.</div>
+        </div>` : ''}
       </div>
     </label>`).join('')}
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
