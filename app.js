@@ -1420,6 +1420,7 @@ const TAXAS_PROCESSO = {
   'Aquisição de Arma SIGMA':                    113,
   'Aquisição de Arma PF':                         0,
   'Apostilamento de arma PF':                    88,
+  'Registrar arma de fogo':                      88, // V6.19: GRU de R$ 88 do registro (vem da Aquisição de Arma SIGMA)
   'Atualização de Documento de Identificação':   50,
   'Concessão/Renovação de CR':                  100,
   'Guia de Tráfego':                             20,
@@ -7587,7 +7588,7 @@ async function renderProcessoDetalhe(id) {
           <div class="card-header"><h3><i class="bi bi-building me-2"></i>Dados do Registro</h3></div>
           <div class="card-body">
             <div style="font-size:13px"><strong>CNPJ do Fornecedor:</strong> ${esc(_dadosEsp(processo).cnpjFornecedor || _dadosEsp(processo).cnpjVendedor || '—')}</div>
-            <div style="font-size:12px;color:var(--text-muted);margin-top:8px"><i class="bi bi-info-circle me-1"></i>Ao deferir, a arma será registrada no acervo do cliente e serão criadas 2 Guias de Tráfego automaticamente.</div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:8px"><i class="bi bi-info-circle me-1"></i>Ao deferir, a arma será registrada no acervo do cliente e serão criadas 2 Guias de Tráfego automaticamente. Taxa de GRU: <strong>R$ 88,00</strong>.</div>
           </div>
         </div>` : ''}
 
