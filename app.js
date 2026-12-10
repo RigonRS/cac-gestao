@@ -10325,6 +10325,54 @@ async function renderRecebidos() {
 // ============================================================
 // PAGAMENTOS DE GRU
 // ============================================================
+// V6.19: a GRU vence 30 dias depois da data do protocolo.
+const DIAS_VENCIMENTO_GRU = 30;
+function vencimentoGRU(p) {
+  const ini = normISO((p && p.DataProtocoloSistema) || '');
+  return ini ? addDays(ini, DIAS_VENCIMENTO_GRU) : '';
+}
+const _plDias = n => `${n} dia${n === 1 ? '' : 's'}`;
+// Cores: vermelho = vencida ou até 5 dias; amarelo = até 10 dias; verde = mais de 10 dias.
+function corVencimentoGRU(dias) { return dias <= 5 ? 'red' : (dias <= 10 ? 'yellow' : 'green'); }
+const _ESTILO_COR_VENC = { red: 'background:#fee2e2;color:#991b1b', yellow: 'background:#fef9c3;color:#854d0e', green: 'background:#dcfce7;color:#166534' };
+function vencimentoGRUHtml(p) {
+  const v = vencimentoGRU(p);
+  if (!v) return `<div class="gru-venc" style="font-size:11px;color:var(--text-muted);margin-top:2px"><i class="bi bi-hourglass"></i> Vencimento: sem data de protocolo</div>`;
+  const dias = daysBetween(v);
+  const cor = corVencimentoGRU(dias);
+  const quando = dias < 0 ? `vencida há ${_plDias(-dias)}` : (dias === 0 ? 'vence hoje' : `faltam ${_plDias(dias)}`);
+  return `<div class="gru-venc" style="font-size:11px;color:var(--text-muted);margin-top:2px" title="Data do protocolo + ${DIAS_VENCIMENTO_GRU} dias"><i class="bi bi-hourglass-split"></i> Vence: <strong style="color:#374151">${fmtDate(v)}</strong> <span class="badge gru-venc-${cor}" style="${_ESTILO_COR_VENC[cor]};font-size:10.5px">${quando}</span></div>`;
+}
+// Renovação de CRAF: cada arma do processo com o vencimento do CRAF ao lado (quando houver).
+function armasCrafRenovacaoGRUHtml(p, docs, armas) {
+  if (!ehRenovacaoCRAF(p.TipoProcesso)) return '';
+  const dados = _dadosEspProc(p);
+  const brutos = (Array.isArray(dados.armaIds) && dados.armaIds.length ? dados.armaIds : [dados.armaId]).map(v => String(v || ''));
+  const armaMap = {}; (armas || []).forEach(a => { armaMap[String(a.id)] = a; });
+  return armasDoProcesso(p, dados).map(aid => {
+    const a = armaMap[aid];
+    const partes = (brutos.find(v => v.split('|')[0] === aid) || '').split('|');
+    const nome = a ? [a.Especie, a.Marca, a.Modelo].filter(Boolean).join(' ')
+      : (partes.length >= 4 ? [partes[2], partes[3]].filter(Boolean).join(' ') : (partes[2] || ''));
+    const doc = crafDoProcessoRenovacao(p, dados, docs, aid);
+    const iso = doc ? normISO(doc.DataValidade || '') : '';
+    let badge = '';
+    if (iso) {
+      const dias = daysBetween(iso);
+      const cor = corVencimentoCraf(dias);
+      const quando = dias < 0 ? `vencido há ${dias * -1}d` : (dias === 0 ? 'vence hoje' : `${dias}d`);
+      badge = ` <span class="badge craf-venc-${cor}" style="${_ESTILO_COR_VENC[cor]};font-size:10.5px"><i class="bi bi-file-earmark-text me-1"></i>CRAF ${dias < 0 ? 'venceu' : 'vence'} ${fmtDate(iso)} (${quando})</span>`;
+    }
+    return `<div class="gru-arma-craf" style="font-size:11px;color:var(--text-muted);margin-top:2px"><i class="bi bi-crosshair me-1"></i>${esc(nome || 'Arma')}${badge}</div>`;
+  }).join('');
+}
+// Ordem da página Pagamentos de GRU: 'alfabetica' (cliente A–Z) ou 'vencimento' (GRU que vence primeiro).
+function ordemPagamentosGRU() { try { return localStorage.getItem('gruOrdem') === 'vencimento' ? 'vencimento' : 'alfabetica'; } catch (e) { return 'alfabetica'; } }
+async function mudarOrdemPagamentosGRU(ordem) {
+  try { localStorage.setItem('gruOrdem', ordem); } catch (e) {}
+  await renderPagamentosGRU();
+}
+
 async function renderPagamentosGRU() {
   document.getElementById('page-title').textContent = 'Pagamentos de GRU';
   const processos = await App.getProcessos();
@@ -10347,7 +10395,24 @@ async function renderPagamentosGRU() {
     if (!porClienteGru[cid]) porClienteGru[cid] = { nome: p.ClienteNome, clienteId: cid, processos: [] };
     porClienteGru[cid].processos.push(p);
   });
-  const gruGrupos = Object.values(porClienteGru).sort((a,b) => (a.nome||'').localeCompare(b.nome||''));
+  const ordem = ordemPagamentosGRU();
+  const porNome = (a, b) => (a.nome||'').localeCompare(b.nome||'', 'pt-BR');
+  // Sem data de protocolo vai para o fim na ordem por vencimento
+  const chaveVenc = p => vencimentoGRU(p) || '9999-99-99';
+  const gruGrupos = Object.values(porClienteGru);
+  if (ordem === 'vencimento') {
+    gruGrupos.forEach(g => { g.processos.sort((a, b) => chaveVenc(a).localeCompare(chaveVenc(b))); g.venc = chaveVenc(g.processos[0]); });
+    gruGrupos.sort((a, b) => a.venc.localeCompare(b.venc) || porNome(a, b));
+  } else {
+    gruGrupos.sort(porNome);
+  }
+
+  // Renovação de CRAF: documentos e armas para mostrar o vencimento do CRAF de cada arma
+  let docsGru = [], armasGru = [];
+  if (gruPendentes.some(p => ehRenovacaoCRAF(p.TipoProcesso))) {
+    try { [docsGru, armasGru] = await Promise.all([App.getDocumentos(), App.getArmas()]); } catch (e) {}
+  }
+  const btnOrdem = (val, icone, txt) => `<button type="button" class="btn btn-sm ${ordem === val ? 'btn-primary' : 'btn-outline'}" data-ordem-gru="${val}" onclick="mudarOrdemPagamentosGRU('${val}')" style="padding:3px 10px;font-size:12px"><i class="bi ${icone} me-1"></i>${txt}</button>`;
 
   // Soma o valor real das GRUs pendentes (transferência R$ 88, guia R$ 20 — ver taxaGRUProcesso)
   const taxaProcesso = p => taxaGRUProcesso(p);
@@ -10367,7 +10432,12 @@ async function renderPagamentosGRU() {
     <div class="card">
       <div class="card-header">
         <h3><i class="bi bi-receipt me-2"></i>Pagamentos de GRU Pendentes</h3>
-        <span style="font-size:12px;color:var(--text-muted)">${gruPendentes.length} processo(s) · ${fmtMoeda(taxaTotal)}</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span style="font-size:12px;color:var(--text-muted)">Ordenar:</span>
+          ${btnOrdem('alfabetica', 'bi-sort-alpha-down', 'Ordem alfabética')}
+          ${btnOrdem('vencimento', 'bi-hourglass-split', 'Vencimento da GRU')}
+          <span style="font-size:12px;color:var(--text-muted)">${gruPendentes.length} processo(s) · ${fmtMoeda(taxaTotal)}</span>
+        </div>
       </div>
       <div class="card-body" style="padding:0">
         ${gruGrupos.map(g => `<div style="padding:12px 20px;border-bottom:1px solid var(--border)">
@@ -10379,7 +10449,13 @@ async function renderPagamentosGRU() {
             ${g.processos.map(p => `<div style="padding:5px 0;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:10px">
               <div>
                 <a style="cursor:pointer;color:var(--accent)" onclick="navigate('processos/detalhe',{id:'${p.id}'})">${esc(p.TipoProcesso||'—')}</a>
-                ${infoGRUProcesso(p) ? `<div style="font-size:11px;color:var(--text-muted);margin-top:1px">${esc(infoGRUProcesso(p))}</div>` : ''}
+                ${(() => {
+                  const armasCraf = armasCrafRenovacaoGRUHtml(p, docsGru, armasGru);
+                  const info = infoGRUProcesso(p);
+                  // Renovação com 1 arma: a linha da arma (com o CRAF) substitui a descrição
+                  const mostraInfo = info && !(armasCraf && armasDoProcesso(p).length === 1);
+                  return (mostraInfo ? `<div style="font-size:11px;color:var(--text-muted);margin-top:1px">${esc(info)}</div>` : '') + armasCraf;
+                })()}
                 <div style="font-size:11px;color:var(--text-muted);margin-top:2px;display:flex;flex-wrap:wrap;align-items:center;gap:8px">
                   ${p.Responsavel ? `<span><i class="bi bi-person me-1"></i>${esc(p.Responsavel)}</span>` : ''}
                   ${p.NumeroProtocolo ? `<span><i class="bi bi-hash"></i>Protocolo: ${esc(p.NumeroProtocolo)}</span>` : ''}
@@ -10389,6 +10465,7 @@ async function renderPagamentosGRU() {
                 <div style="text-align:right;white-space:nowrap">
                   <span style="font-size:13px;font-weight:600;color:#16a34a">${fmtMoeda(taxaProcesso(p))}</span>
                   ${p.DataProtocoloSistema ? `<div style="font-size:11px;color:var(--text-muted)"><i class="bi bi-calendar-check"></i> Protocolo: ${fmtDate(p.DataProtocoloSistema.split('T')[0])}</div>` : ''}
+                  ${vencimentoGRUHtml(p)}
                 </div>
                 <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">
                   <button onclick="pagarGRUHoje('${p.id}')" title="Registrar o pagamento da GRU com a data de hoje" style="white-space:nowrap;font-size:11px;padding:3px 9px;border:1px solid #16a34a;color:#16a34a;background:#fff;border-radius:6px;cursor:pointer;font-weight:600"><i class="bi bi-calendar-check me-1"></i>Pagar Hoje</button>
