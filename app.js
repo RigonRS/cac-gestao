@@ -1454,7 +1454,7 @@ const CONFIG_EXTRAS = {};
 const CERTIDOES_CONFIG = [
   { keyword: 'Federal',       label: 'Justiça Federal (TRF4)',   url: 'https://www2.trf4.jus.br/trf4/processos/certidao/index.php' },
   { keyword: 'Estadual',      label: 'Justiça Estadual (TJRS)',  url: 'https://www.tjrs.jus.br/novo/processos-e-servicos/servicos-processuais/emissao-de-antecedentes-e-certidoes/' },
-  { keyword: 'Militar',       label: 'Justiça Militar (STM)',    url: 'https://www.stm.jus.br/servicos-ao-cidadao/atendimentoaocidadao/certidao-negativa' },
+  { keyword: 'Militar',       label: 'Justiça Militar (STM)',    url: 'https://ceneg.stm.jus.br/emitir' },
   { keyword: 'Eleitoral',     label: 'Crimes Eleitorais (TSE)',  url: 'https://www.tse.jus.br/servicos-eleitorais/autoatendimento-eleitoral#/' },
   { keyword: 'Polícia Civil', label: 'Polícia Civil (RS)',       url: 'https://www.pc.rs.gov.br/emitir-certidao-de-antecedentes-policiais' },
 ];
@@ -23224,6 +23224,7 @@ async function agEnviarAgendamento(extra) {
         : `Não foi possível avisar ${ctx.papel === 'psicologa' ? 'a psicóloga' : 'o instrutor'} no WhatsApp: ${a.avisoProfissional.falhas[0].erro || 'erro'}.`, 'warning');
     }
     agAposMudanca();
+    await agPerguntarAvisoCliente(c, a, ctx.papel);
     if (ctx.papel === 'psicologa') {
       const quer = await confirmarModal({ titulo: 'Agendar o teste de tiro?', mensagem: `Avaliação psicológica de ${c.Title || ''} agendada para ${agFmtQuando(a)}. Deseja agendar o teste de tiro também?`, okLabel: 'Sim, agendar', okCor: '#b45309', icone: 'bi-bullseye' });
       if (quer) await agAbrirAgendamento('instrutor', c.id);
@@ -23469,6 +23470,68 @@ async function agAlterarCelular(usuario) {
 }
 
 // V6.16: modelo da mensagem enviada ao profissional quando um cliente é agendado (só administradores)
+// V6.18: depois de agendar, pergunta (Sim/Não) se manda a mensagem do agendamento no WhatsApp do cliente.
+// Mostra o número do cadastro, a foto do WhatsApp e a prévia do texto (modelo da aba "Mensagem automática").
+function agPerguntarAvisoCliente(c, a, papel) {
+  return new Promise(resolve => {
+    if (!c || !a || !a.id) return resolve(false);
+    const dig = String(c.Celular || '').replace(/\D/g, '');
+    if (dig.length < 10) { toast(`${c.Title || 'O cliente'} está sem celular no cadastro — a mensagem do agendamento não foi enviada a ele.`, 'warning'); return resolve(false); }
+    document.getElementById('modal-ag-cliente')?.remove();
+    const m = document.createElement('div');
+    m.id = 'modal-ag-cliente';
+    m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px';
+    m.innerHTML = `<div style="background:#fff;border-radius:14px;padding:22px;max-width:460px;width:100%;max-height:90vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.25)">
+      <h3 style="margin:0 0 14px;font-size:17px;text-align:center"><i class="bi bi-whatsapp me-1" style="color:#16a34a"></i>Enviar mensagem ao cliente?</h3>
+      <div style="display:flex;align-items:center;gap:12px;background:#f1f5f9;border-radius:10px;padding:10px 12px">
+        <div id="ag-cli-avatar" class="profile-avatar" style="width:48px;height:48px;font-size:17px">${esc(getInitials(c.Title || '?'))}</div>
+        <div style="min-width:0"><div style="font-weight:700">${esc(c.Title || '')}</div>
+          <div style="font-size:13px;color:var(--text-muted)"><i class="bi bi-whatsapp me-1" style="color:#16a34a"></i>${esc(c.Celular || '')}</div></div>
+      </div>
+      <div style="font-size:12px;font-weight:600;margin:12px 0 4px">Mensagem que será enviada</div>
+      <div id="ag-cli-previa" style="background:#d9fdd3;border-radius:8px;padding:10px 12px;font-size:13px;line-height:1.45;white-space:pre-wrap;min-height:40px;color:var(--text-muted)">Carregando...</div>
+      <div style="display:flex;gap:8px;margin-top:16px">
+        <button class="btn btn-outline" id="ag-cli-nao" style="flex:1;justify-content:center">Não</button>
+        <button class="btn" id="ag-cli-sim" style="flex:1;justify-content:center;background:#16a34a;color:#fff;border:none"><i class="bi bi-send me-1"></i>Sim, enviar</button>
+      </div></div>`;
+    let fechado = false;
+    const fechar = (r) => { if (fechado) return; fechado = true; m.remove(); resolve(r); };
+    m.addEventListener('click', e => { if (e.target === m) fechar(false); });
+    document.body.appendChild(m);
+    m.querySelector('#ag-cli-nao').onclick = () => fechar(false);
+    m.querySelector('#ag-cli-sim').onclick = async () => {
+      const b = m.querySelector('#ag-cli-sim'); b.disabled = true; b.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>Enviando...';
+      try {
+        await waApi(`/agenda/gestao/agendamentos/${a.id}/avisar-cliente`, { method: 'POST', body: JSON.stringify({ telefone: c.Celular }) });
+        toast(`Mensagem enviada para o WhatsApp de ${c.Title || 'cliente'} (${c.Celular}).`, 'success');
+        try { await registrarHistCliente(c.id, 'Aviso de agendamento enviado ao cliente', `${AG_NOME[papel]} em ${agFmtQuando(a)} — WhatsApp ${c.Celular}`); } catch (e) {}
+        fechar(true);
+      } catch (e) {
+        toast('A mensagem ao cliente não foi enviada: ' + e.message, 'error');
+        fechar(false);
+      }
+    };
+    // foto do WhatsApp e prévia do texto (chegam depois; a janela já funciona sem elas)
+    fotoWhatsAppCliente(c).then(url => {
+      const el = document.getElementById('ag-cli-avatar'); if (!url || !el) return;
+      const ini = el.innerHTML;
+      el.innerHTML = `<img src="${esc(url)}" alt="" style="width:100%;height:100%;border-radius:50%;object-fit:cover;display:block" />`;
+      el.style.background = 'transparent';
+      el.querySelector('img').onerror = () => { el.innerHTML = ini; el.style.background = ''; };
+    }).catch(() => {});
+    waApi(`/agenda/gestao/agendamentos/${a.id}/avisar-cliente`, { method: 'POST', body: JSON.stringify({ telefone: c.Celular, previa: true }) })
+      .then(r => { const el = document.getElementById('ag-cli-previa'); if (el && r && r.texto) { el.innerHTML = waFmtTexto(r.texto); el.style.color = ''; } })
+      .catch(() => { const el = document.getElementById('ag-cli-previa'); if (el) el.textContent = '(não foi possível carregar a prévia)'; });
+  });
+}
+
+const AG_TITULO_MODELO = {
+  psicologa: '🧠 Para a psicóloga — Avaliação Psicológica',
+  instrutor: '🎯 Para o instrutor — Teste de Tiro',
+  cliente_psicologa: '👤 Para o cliente — Avaliação Psicológica',
+  cliente_instrutor: '👤 Para o cliente — Teste de Tiro',
+};
+const AG_MODELOS = Object.keys(AG_TITULO_MODELO);
 async function _agMensagemHtml() {
   const r = await waApi('/agenda/gestao/config');
   window._agCfgMsg = r;
@@ -23476,7 +23539,7 @@ async function _agMensagemHtml() {
   const bloco = (p) => {
     const alt = r.alterados && r.alterados[p];
     return `<div class="form-section" style="margin-bottom:14px"><div class="form-section-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-        <span>${p === 'psicologa' ? '🧠 Psicóloga — Avaliação Psicológica' : '🎯 Instrutor de Tiro — Teste de Tiro'}</span>
+        <span>${AG_TITULO_MODELO[p] || p}</span>
         <span style="font-size:11.5px;font-weight:400;color:var(--text-muted)">${alt ? `Alterado em ${esc(agFmtTs(alt.em))}${alt.por ? ' por ' + esc(alt.por) : ''}` : 'Usando o modelo padrão'}</span></div>
       <div class="form-body">
         <textarea id="ag-modelo-${p}" rows="12" onfocus="window._agModeloFoco=this" oninput="agPreviaModelo('${p}')" style="width:100%;box-sizing:border-box;font-family:inherit;font-size:13px;resize:vertical">${esc((r.modelos || {})[p] || '')}</textarea>
@@ -23487,21 +23550,21 @@ async function _agMensagemHtml() {
         <div id="ag-previa-${p}" style="background:#d9fdd3;border-radius:8px;padding:10px 12px;font-size:13px;line-height:1.45;white-space:pre-wrap;max-width:460px"></div>
       </div></div>`;
   };
-  setTimeout(() => { agPreviaModelo('psicologa'); agPreviaModelo('instrutor'); }, 0);
-  return `<p style="font-size:13px;color:var(--text-muted);margin:0 0 10px">Quando alguém agenda um cliente numa vaga, o sistema manda esta mensagem no WhatsApp do profissional (celular cadastrado na aba <strong>Acessos</strong>). Clique numa palavra entre chaves para colocá-la no texto: ela é trocada pela informação do agendamento.</p>
+  setTimeout(() => AG_MODELOS.forEach(agPreviaModelo), 0);
+  return `<p style="font-size:13px;color:var(--text-muted);margin:0 0 10px">Quando alguém agenda um cliente numa vaga, o sistema manda a mensagem no WhatsApp do profissional (celular cadastrado na aba <strong>Acessos</strong>) e pergunta se deseja enviar a mensagem também ao cliente (celular do cadastro). Clique numa palavra entre chaves para colocá-la no texto: ela é trocada pela informação do agendamento.</p>
     <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:14px">${vars}</div>
-    ${bloco('psicologa')}${bloco('instrutor')}
+    ${AG_MODELOS.map(bloco).join('')}
     <div style="display:flex;justify-content:flex-end"><button class="btn btn-primary" onclick="agSalvarModelos()"><i class="bi bi-floppy me-1"></i>Salvar mensagens</button></div>`;
 }
 const AG_EXEMPLO_MODELO = {
   profissional: 'Ana Souza', data: '15/12/2026', dia_semana: 'ter', hora: '14:00', cliente: 'Carlos da Silva', cpf: '123.456.789-01',
   cr: '123456', finalidade: 'Aquisição', armas: 'Pistola, Revólver', situacao_psi: 'Avaliação Psicológica agendada para 14/12/2026 09:00 com a psicóloga Ana Souza',
-  agendado_por: 'Priscila', vagas_livres: '1',
+  agendado_por: 'Priscila', vagas_livres: '1', primeiro_nome: 'Carlos',
 };
 function agPreviaModelo(p) {
   const ta = document.getElementById('ag-modelo-' + p), out = document.getElementById('ag-previa-' + p);
   if (!ta || !out) return;
-  const ex = { ...AG_EXEMPLO_MODELO, ...(p === 'psicologa' ? { profissional: 'Ana Souza' } : { profissional: 'João Pereira' }) };
+  const ex = { ...AG_EXEMPLO_MODELO, ...(/psicologa/.test(p) ? { profissional: 'Ana Souza' } : { profissional: 'João Pereira' }) };
   const txt = (ta.value.trim() || ((window._agCfgMsg || {}).padroes || {})[p] || '').replace(/\{(\w+)\}/g, (m, k) => (k in ex ? ex[k] : m));
   out.innerHTML = waFmtTexto(txt);
 }
@@ -23520,8 +23583,8 @@ function agRestaurarModelo(p) {
 }
 async function agSalvarModelos() {
   const modelos = {};
-  ['psicologa', 'instrutor'].forEach(p => { const ta = document.getElementById('ag-modelo-' + p); if (ta) modelos[p] = ta.value; });
-  const ok = await confirmarModal({ titulo: 'Salvar as mensagens?', mensagem: 'Os próximos agendamentos vão usar estes textos na mensagem enviada à psicóloga e ao instrutor.', okLabel: 'Salvar', icone: 'bi-chat-text' });
+  AG_MODELOS.forEach(p => { const ta = document.getElementById('ag-modelo-' + p); if (ta) modelos[p] = ta.value; });
+  const ok = await confirmarModal({ titulo: 'Salvar as mensagens?', mensagem: 'Os próximos agendamentos vão usar estes textos nas mensagens enviadas à psicóloga, ao instrutor e ao cliente.', okLabel: 'Salvar', icone: 'bi-chat-text' });
   if (!ok) return;
   showLoading();
   try {
