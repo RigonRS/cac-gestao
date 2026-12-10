@@ -150,6 +150,7 @@ function getCurrentUserName() {
   if (email.includes('recepcao')) return 'Andrieli';
   if (email.includes('geison'))   return 'Geison';
   if (email.includes('janaina'))  return 'Janaína';
+  if (email.includes('julia'))    return 'Julia';
   return RESPONSAVEIS.find(r => fullName.includes(r.toLowerCase())) || (acc?.name || '').split(' ')[0];
 }
 function normalizeUserName(nome) {
@@ -169,7 +170,9 @@ async function proximoNumero(colecao, prefixo) {
   return `${prefixo}${String(max + 1).padStart(3, '0')}`;
 }
 // Usuários que recebem extras por processo deferido
-const EXTRAS_USERS = ['Andrieli', 'Priscila', 'Geison', 'Janaína'];
+const EXTRAS_USERS = ['Andrieli', 'Priscila', 'Geison', 'Janaína', 'Julia'];
+// V6.16: enquanto não houver valores próprios salvos, a Julia usa a mesma tabela de extras da Janaína
+const EXTRAS_HERDA_DE = { 'Julia': 'Janaína' };
 function isExtrasUser() {
   const nome = getCurrentUserName();
   return ['Matheus', 'Simone', ...EXTRAS_USERS].includes(nome);
@@ -1051,7 +1054,7 @@ const TIPOS_STATUS_GRU_AO_PROTOCOLAR = [
   'Segunda via de CRAF',
   'Cancelamento de CR',
 ];
-const RESPONSAVEIS = ['Andrieli', 'Geison', 'Janaína', 'Matheus', 'Priscila', 'Simone'];
+const RESPONSAVEIS = ['Andrieli', 'Geison', 'Janaína', 'Julia', 'Matheus', 'Priscila', 'Simone'];
 const TIPOS_SEM_GRU = ['SIMAF Adicional', 'Defesa de Notificação', 'Mudança de endereço SINARM PF', 'Porte de Arma PF', 'Correção de dados de arma', 'Comunicado de Furto/Extravio', 'Aquisição de Arma PF'];
 // Renovação de CRAF (Exército) e Renovação de CRAF Sinarm (PF) seguem as mesmas regras:
 // ficam ligadas ao CRAF da arma, marcam o CRAF "Em renovação" ao protocolar e,
@@ -1865,9 +1868,42 @@ function _lerTitularDeclaracao() {
   return { nomeTitular, cpfTitular };
 }
 
+// ---- V6.16: dados das declarações de residência guardados por cliente ----
+// Arquivo declaracoes_residencia.json: { [clienteId]: { end1: {nome,cpf}, end2: {...}, cinco: {...} } }
+async function _declSalvasLer(clienteId) {
+  try {
+    const r = await App.graph._readFile('declaracoes_residencia');
+    return (r && !Array.isArray(r) && typeof r === 'object' && r[String(clienteId)]) || null;
+  } catch (e) { return null; }
+}
+async function _declSalvasGravar(clienteId, chave, dados) {
+  try {
+    let r = await App.graph._readFile('declaracoes_residencia').catch(() => ({}));
+    if (!r || Array.isArray(r) || typeof r !== 'object') r = {};
+    const k = String(clienteId);
+    r[k] = { ...(r[k] || {}), [chave]: { ...dados, em: new Date().toISOString(), por: getCurrentUserName() } };
+    await App.graph._writeFile('declaracoes_residencia', r);
+  } catch (e) { console.warn('Não foi possível guardar os dados da declaração:', e); }
+}
+function _declInfoSalva(sv) {
+  if (!sv || !sv.em) return '';
+  const d = new Date(sv.em);
+  return `<div style="font-size:11.5px;color:#15803d;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;padding:5px 9px;margin-bottom:10px"><i class="bi bi-clock-history me-1"></i>Dados da última declaração (${d.toLocaleDateString('pt-BR')}${sv.por ? ' · ' + esc(sv.por) : ''}). Confira e altere se precisar.</div>`;
+}
+
 // ---- Declaração a partir do PERFIL do cliente (endereço cadastrado) ----
-function abrirDeclaracaoResidencia(clienteId, numEndereco) {
+async function abrirDeclaracaoResidencia(clienteId, numEndereco) {
   _abrirModalDeclaracao(`${numEndereco}° Endereço — informe os dados do titular do endereço.`, `emitirDeclaracaoResidencia('${clienteId}',${numEndereco})`);
+  // Preenche com o que foi usado na última declaração deste endereço
+  const salvas = await _declSalvasLer(clienteId);
+  const sv = salvas && salvas['end' + numEndereco];
+  if (!sv) return;
+  const nome = document.getElementById('decl-titular-nome'), cpf = document.getElementById('decl-titular-cpf');
+  if (!nome || !cpf) return;
+  if (!nome.value) nome.value = sv.nome || '';
+  if (!cpf.value) cpf.value = sv.cpf || '';
+  const p = nome.closest('div')?.parentElement?.querySelector('p');
+  if (p) p.insertAdjacentHTML('afterend', _declInfoSalva(sv));
 }
 
 async function emitirDeclaracaoResidencia(clienteId, numEndereco) {
@@ -1890,6 +1926,7 @@ async function emitirDeclaracaoResidencia(clienteId, numEndereco) {
     const html = _htmlDeclaracaoResidencia(titular.nomeTitular, titular.cpfTitular, c, end);
     document.getElementById('modal-decl-residencia')?.remove();
     imprimirDocumento(html, 'Declaração de Residência');
+    _declSalvasGravar(clienteId, 'end' + sfx, { nome: titular.nomeTitular, cpf: titular.cpfTitular });   // V6.16
   } catch(e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
 
@@ -2072,6 +2109,15 @@ async function renderClienteForm(id = null, importParams = {}) {
           <div><label>E-mail</label><input type="email" name="Email" value="${val('Email')}" /></div>
           <div><label>Nome da Mãe</label><input name="NomeMae" value="${val('NomeMae')}" /></div>
           <div><label>Nome do Pai</label><input name="NomePai" value="${val('NomePai')}" /></div>
+          <div style="grid-column:1/-1">
+            <label class="checkbox-item" style="margin:4px 0 0;font-weight:600"><input type="checkbox" name="PossuiIntermediador" id="form-int-chk" ${c.PossuiIntermediador === 'sim' ? 'checked' : ''} onchange="document.getElementById('form-int-campos').style.display=this.checked?'':'none'"> Possui intermediador <span style="font-weight:400;color:var(--text-muted);font-size:12px">(quem fala pelo cliente no WhatsApp)</span></label>
+          </div>
+          <div id="form-int-campos" style="grid-column:1/-1;display:${c.PossuiIntermediador === 'sim' ? '' : 'none'}">
+            <div class="form-grid">
+              <div><label>Nome do intermediador</label><input name="IntermediadorNome" value="${esc(c.IntermediadorNome || '')}" placeholder="Nome de quem fala pelo cliente" /></div>
+              <div><label>WhatsApp do intermediador</label><input name="IntermediadorCelular" value="${esc(c.IntermediadorCelular || '')}" oninput="this.value=fmtCelular(this.value)" maxlength="15" placeholder="(54) 99999-9999" /></div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -2251,6 +2297,18 @@ async function salvarCliente(e, id) {
     camposTesteTiro['TipoTesteTiro' + s]     = testesTiro[i]?.tipo || null;
   }
 
+  // Intermediador (V6.16: editado só aqui, na edição do cliente)
+  const temIntermediador = !!fd.get('PossuiIntermediador');
+  const intNome = toTitleCase((fd.get('IntermediadorNome') || '').trim());
+  const intCel = fmtCelular((fd.get('IntermediadorCelular') || '').trim());
+  if (temIntermediador && (!intNome || intCel.replace(/\D/g, '').length < 10)) {
+    toast('Informe o nome e o WhatsApp (com DDD) do intermediador, ou desmarque "Possui intermediador".', 'warning');
+    return;
+  }
+  const camposIntermediador = temIntermediador
+    ? { PossuiIntermediador: 'sim', IntermediadorNome: intNome, IntermediadorCelular: intCel }
+    : { PossuiIntermediador: null, IntermediadorNome: null, IntermediadorCelular: null, IntermediadorClienteId: null };
+
   const fields = {
     Title:            toTitleCase(fd.get('NomeCompleto')),
     CPF:              fd.get('CPF'),
@@ -2301,18 +2359,26 @@ async function salvarCliente(e, id) {
     Bairro2:          toTitleCase(fd.get('Bairro2')),
     Cidade2:          toTitleCase(fd.get('Cidade2')),
     UF2Endereco:      fd.get('UF2Endereco').toUpperCase(),
+    ...camposIntermediador,
   };
 
   showLoading();
   try {
     if (id) {
       const antes = await App.graph.getItem(CONFIG.listas.clientes, id).catch(() => null);
+      // Trocou o número do intermediador: o vínculo com outro cliente (feito pelo WhatsApp) deixa de valer
+      if (temIntermediador && antes && antes.IntermediadorClienteId && waChaveTel(antes.IntermediadorCelular) !== waChaveTel(intCel)) fields.IntermediadorClienteId = null;
+      // Cliente que nunca teve intermediador: não grava campos vazios à toa
+      if (!temIntermediador && antes && !antes.PossuiIntermediador && !antes.IntermediadorNome && !antes.IntermediadorCelular && !antes.IntermediadorClienteId) {
+        delete fields.PossuiIntermediador; delete fields.IntermediadorNome; delete fields.IntermediadorCelular; delete fields.IntermediadorClienteId;
+      }
       await App.graph.updateItem(CONFIG.listas.clientes, id, fields);
       toast('Cliente atualizado!', 'success');
       registrarMovimentacao('Editar Cliente', fields.Title, id);
       const mudancas = antes ? _diffCliente(antes, fields) : [];
       if (mudancas.length || !antes) await registrarHistCliente(id, 'Editar Cliente', '', mudancas);
     } else {
+      if (!temIntermediador) { delete fields.PossuiIntermediador; delete fields.IntermediadorNome; delete fields.IntermediadorCelular; delete fields.IntermediadorClienteId; }
       const created = await App.graph.createItem(CONFIG.listas.clientes, fields);
       id = created.id;
       toast('Cliente cadastrado!', 'success');
@@ -2383,15 +2449,7 @@ async function renderClientePerfil(id, tab = 'dados') {
           <input type="checkbox" ${cliente.NaoAnalisarVencimentos === 'sim' ? 'checked' : ''} onchange="toggleNaoAnalisarVencimentos('${id}',this.checked)" />
           Não analisar vencimentos de Docs
         </label>
-        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);cursor:pointer;margin:2px 0 0 12px">
-          <input type="checkbox" id="chk-intermediador" ${cliente.PossuiIntermediador === 'sim' ? 'checked' : ''} onchange="toggleIntermediador('${id}',this.checked)" />
-          Possui intermediador
-        </label>
-        <div id="perfil-intermediador" style="display:${cliente.PossuiIntermediador === 'sim' ? 'flex' : 'none'};gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px">
-          <input id="int-nome" placeholder="Nome de quem fala pelo cliente" value="${esc(cliente.IntermediadorNome || '')}" style="width:220px;font-size:12px;padding:4px 8px" />
-          <input id="int-cel" placeholder="WhatsApp do intermediador" value="${esc(cliente.IntermediadorCelular || '')}" oninput="this.value=fmtCelular(this.value)" maxlength="15" style="width:160px;font-size:12px;padding:4px 8px" />
-          <button class="btn btn-primary btn-sm" onclick="salvarIntermediador('${id}')"><i class="bi bi-check-lg"></i> Salvar</button>
-        </div>
+        ${cliente.PossuiIntermediador === 'sim' ? `<div id="perfil-intermediador" style="font-size:12px;color:var(--text-muted);margin-top:4px" title="Para alterar, use o botão Editar do cliente"><i class="bi bi-person-video2 me-1" style="color:#c2410c"></i>Intermediador: <strong style="color:var(--text)">${esc(cliente.IntermediadorNome || '—')}</strong>${cliente.IntermediadorCelular ? ` · ${esc(cliente.IntermediadorCelular)}` : ''}</div>` : ''}
       </div>
       <div class="btn-group" style="margin-left:auto;flex-wrap:wrap">
         <button class="btn btn-outline btn-sm" onclick="imprimirDadosCliente('${id}')"><i class="bi bi-printer"></i> Imprimir Dados</button>
@@ -6623,6 +6681,25 @@ function abrirDeclResidencia5(c) {
     </div>
   </div>`;
   document.body.appendChild(modal);
+  _decl5Preencher(c);   // V6.16: traz os dados da última declaração
+}
+async function _decl5Preencher(c) {
+  const salvas = await _declSalvasLer(c.id);
+  const sv = salvas && salvas.cinco;
+  if (!sv || !document.getElementById('modal-decl5')) return;
+  const set = (id, v) => { const el = document.getElementById(id); if (el && !el.value && v) el.value = v; };
+  set('decl5-ini1', sv.ini1); set('decl5-fim1', sv.fim1); set('decl5-ini2', sv.ini2); set('decl5-fim2', sv.fim2);
+  if (sv.endPar) { const r = document.querySelector(`input[name="decl5-end-par"][value="${sv.endPar}"]`); if (r) r.checked = true; }
+  const cont = document.getElementById('decl5-adicionais');
+  if (cont && !cont.children.length) (sv.adicionais || []).slice(0, 5).forEach(a => {
+    _decl5AddLinha();
+    const row = cont.lastElementChild; if (!row) return;
+    row.querySelector('.decl5-add-end').value = a.end || '';
+    row.querySelector('.decl5-add-ini').value = a.i || '';
+    row.querySelector('.decl5-add-fim').value = a.f || '';
+  });
+  const p = document.querySelector('#modal-decl5 p');
+  if (p) p.insertAdjacentHTML('afterend', _declInfoSalva(sv));
 }
 
 function _decl5AddLinha() {
@@ -6688,6 +6765,7 @@ async function _gerarDeclResidencia5(clienteId) {
       <div class="assinatura" style="margin-top:70px"><div class="assinatura-linha"></div><strong>${esc(d.nome)}</strong></div>`;
     imprimirDocumento(html, 'Declaração de Residência 5 anos');
     document.getElementById('modal-decl5')?.remove();
+    _declSalvasGravar(c.id, 'cinco', { ini1: per1.i, fim1: per1.f, ini2: per2 ? per2.i : '', fim2: per2 ? per2.f : '', endPar: sfxPar, adicionais });   // V6.16
   } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
 
@@ -10366,7 +10444,7 @@ async function pagarGRUHoje(id) {
 }
 
 // ============================================================
-// PAGAMENTOS DE EXTRAS (Andrieli e Priscila)
+// PAGAMENTOS DE EXTRAS (Andrieli, Priscila, Geison, Janaína e Julia)
 // ============================================================
 async function abrirTodosDeferidos() {
   document.getElementById('modal-todos-deferidos')?.remove();
@@ -10708,12 +10786,13 @@ async function renderPagamentosExtras() {
         ${renderPainelExtra(nome)}
       </div>`;
 
-  // Andrieli, Priscila e Geison (não-admin) veem apenas o próprio quadro; admins veem todos
+  // Andrieli, Priscila, Geison, Janaína e Julia (não-admin) veem apenas o próprio quadro; admins veem todos
   const CORES_EXTRA = {
     Andrieli: ['#fef3c7', '#d97706'],
     Priscila: ['#ede9fe', '#7c3aed'],
     Geison:   ['#dbeafe', '#2563eb'],
     'Janaína': ['#fce7f3', '#db2777'],
+    Julia:    ['#ccfbf1', '#0d9488'],
     Matheus:  ['#dcfce7', '#16a34a'],
   };
   const usuarioAtual = getCurrentUserName();
@@ -12126,7 +12205,7 @@ function renderConfigWhatsApp() {
 
 function renderConfigExtras() {
   const el = document.getElementById('page-content');
-  const cols = ['Geison', 'Andrieli', 'Priscila', 'Janaína'];
+  const cols = ['Geison', 'Andrieli', 'Priscila', 'Janaína', 'Julia'];
   const idFromTipo = t => t.replace(/[^a-zA-Z0-9]/g, '_');
   el.innerHTML = `
     <button class="btn btn-ghost btn-sm" style="margin-bottom:12px" onclick="renderConfiguracoes('menu')"><i class="bi bi-arrow-left me-1"></i>Voltar</button>
@@ -12152,11 +12231,7 @@ function renderConfigExtras() {
               const liquido = Math.max(0, valorAtual - taxa);
               const cfg = CONFIG_EXTRAS[tipo] || {};
               const tid = idFromTipo(tipo);
-              const pctDe = u => {
-                if (cfg.pcts && cfg.pcts[u] != null) return cfg.pcts[u];
-                if (cfg.pct != null) return (cfg.users && cfg.users[u] === false) ? 0 : cfg.pct;
-                return 10;
-              };
+              const pctDe = u => { const v = _pctExtraDoCfg(cfg, u); return v == null ? 10 : v; };
               return `<tr data-tid="${tid}" data-tipo="${esc(tipo)}" data-liquido="${liquido}">
                 <td style="font-weight:600">${esc(tipo)}</td>
                 <td style="text-align:right">${fmtMoeda(valorAtual)}</td>
@@ -12260,18 +12335,21 @@ async function salvarConfigPrioridades() {
   } catch(e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
 
+// Porcentagem configurada para o usuário num tipo (null = sem configuração).
+// Usuário sem valor próprio que "herda" de outro (EXTRAS_HERDA_DE) usa o valor desse outro.
+function _pctExtraDoCfg(cfg, u) {
+  if (!cfg) return null;
+  const temProprio = (cfg.pcts && cfg.pcts[u] != null) || (cfg.users && cfg.users[u] !== undefined);
+  if (!temProprio && EXTRAS_HERDA_DE[u]) return _pctExtraDoCfg(cfg, EXTRAS_HERDA_DE[u]);
+  if (cfg.pcts && cfg.pcts[u] != null) return Number(cfg.pcts[u]) || 0;
+  if (cfg.pct != null) return (cfg.users && cfg.users[u] === false) ? 0 : (Number(cfg.pct) || 0);
+  return null;
+}
 // Fração de extra (0 a 1) para um processo/usuário, conforme configuração (padrão 10%)
 function fracaoExtraProcesso(tipo, usuario) {
   if (usuario === 'Matheus') return 0.10; // Matheus recebe 10% em todos os processos
-  const cfg = CONFIG_EXTRAS[tipo];
-  if (cfg) {
-    if (cfg.pcts && cfg.pcts[usuario] != null) return (Number(cfg.pcts[usuario]) || 0) / 100;
-    if (cfg.pct != null) {
-      if (cfg.users && cfg.users[usuario] === false) return 0;
-      return (Number(cfg.pct) || 0) / 100;
-    }
-  }
-  return 0.10;
+  const pct = _pctExtraDoCfg(CONFIG_EXTRAS[tipo], usuario);
+  return pct == null ? 0.10 : pct / 100;
 }
 
 // ============================================================
@@ -13356,6 +13434,17 @@ function waJidPrincipal(jid) {
   return jids.find(j => String(j).endsWith('@s.whatsapp.net')) || jids[0] || jid;
 }
 
+// V6.16: horário da última mensagem na lista; se não for de hoje, mostra a data junto
+// (ex.: "08/12 14:32"; de outro ano: "08/12/2025 14:32").
+function waHoraLista(ts) {
+  if (!ts) return '';
+  const d = new Date(ts * 1000);
+  const hora = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const hoje = new Date();
+  if (d.toDateString() === hoje.toDateString()) return hora;
+  const dd = String(d.getDate()).padStart(2, '0'), mm = String(d.getMonth() + 1).padStart(2, '0');
+  return `${dd}/${mm}${d.getFullYear() !== hoje.getFullYear() ? '/' + d.getFullYear() : ''} ${hora}`;
+}
 function waRenderLista() {
   const lista = document.getElementById('wa-lista'); if (!lista) return;
   const aba = window._wa.aba || 'tudo';
@@ -13378,7 +13467,7 @@ function waRenderLista() {
     .map(c => {
       const ativo = c.jid === window._wa.jidAtivo;
       const nome = waNomeChat(c);
-      const hora = c.last_ts ? new Date(c.last_ts * 1000).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '';
+      const hora = waHoraLista(c.last_ts);
       return `<div class="wa-item ${ativo ? 'ativo' : ''} ${c.unread ? 'nlida' : ''}" onclick="waAbrir('${escJs(c.jid)}')" onmouseenter="waPrevMostrar(this,'${escJs(c.jid)}')" onmouseleave="waPrevEsconder()">
         ${waAvatarHtml(nome, c.jid, 44)}
         <div style="flex:1;min-width:0">
@@ -16612,6 +16701,7 @@ async function reconsiderarSIMAF(clienteId, index) {
 // Nome amigável dos campos do cadastro (para mostrar "o que mudou").
 const HIST_CLIENTE_LABELS = {
   Title: 'Nome', CPF: 'CPF', SenhaGOV: 'Senha GOV', VerificacaoEtapas: 'Verif. 2 Etapas',
+  PossuiIntermediador: 'Possui intermediador', IntermediadorNome: 'Intermediador', IntermediadorCelular: 'WhatsApp do intermediador', IntermediadorClienteId: 'Intermediador (cliente vinculado)',
   NumeroCR: 'N° CR', DataValidadeCR: 'Validade CR', RG: 'RG', OrgaoEmissor: 'Órgão Emissor', UFDoc: 'UF (RG)',
   DataNascimento: 'Data de Nascimento', DataExpedicaoRG: 'Data Expedição RG', DataValidadeRGouCNH: 'Validade RG/CNH',
   Nacionalidade: 'Nacionalidade', Naturalidade: 'Naturalidade', UFNaturalidade: 'UF Naturalidade', Profissao: 'Profissão',
@@ -16863,7 +16953,7 @@ async function renderRegistroMovimentacoes() {
   } catch(e) {} finally { hideLoading(); }
 
   const filtrados = lista
-    .filter(m => ['Andrieli', 'Priscila', 'Geison', 'Janaína'].includes(m.usuario))
+    .filter(m => EXTRAS_USERS.includes(m.usuario))
     .slice().reverse();
 
   const ACOES_ICONE = {
@@ -16885,6 +16975,7 @@ async function renderRegistroMovimentacoes() {
     'Priscila': '#7c3aed',  // roxo
     'Geison':   '#2563eb',  // azul
     'Janaína':  '#db2777',  // rosa
+    'Julia':    '#0d9488',  // verde-azulado
   };
 
   const el = document.getElementById('page-content');
@@ -20072,7 +20163,7 @@ async function iniciarApp() {
     if (navExt) navExt.style.display = '';
   }
   // Central de WhatsApp: disponível para admins e atendentes (se o gateway estiver configurado)
-  // Página WhatsApp: liberada para a equipe (administradores + Andrieli, Priscila, Geison)
+  // Página WhatsApp: liberada para a equipe (administradores + EXTRAS_USERS)
   iniciarSinalOperador();
   iniciarAtualizacaoAutomatica();   // recebe as alterações dos outros operadores sem Ctrl+F5
   if (isAdminUser()) {
@@ -22362,19 +22453,8 @@ function waVerImagem(url, nome) {
 // ============================================================
 // INTERMEDIADOR — quem fala pelo cliente no WhatsApp (pode ser outro cliente)
 // ============================================================
-function toggleIntermediador(clienteId, ligado) {
-  const box = document.getElementById('perfil-intermediador');
-  if (ligado) { if (box) box.style.display = 'flex'; document.getElementById('int-nome')?.focus(); return; }
-  if (box) box.style.display = 'none';
-  if (!confirm('Tirar o intermediador deste cliente?')) { const ch = document.getElementById('chk-intermediador'); if (ch) ch.checked = true; if (box) box.style.display = 'flex'; return; }
-  _gravarIntermediador(clienteId, { PossuiIntermediador: null, IntermediadorNome: null, IntermediadorCelular: null, IntermediadorClienteId: null }, 'Intermediador removido');
-}
-function salvarIntermediador(clienteId) {
-  const nome = (document.getElementById('int-nome')?.value || '').trim();
-  const cel = (document.getElementById('int-cel')?.value || '').trim();
-  if (!nome || cel.replace(/\D/g, '').length < 10) { toast('Informe o nome e o WhatsApp (com DDD) do intermediador.', 'warning'); return; }
-  _gravarIntermediador(clienteId, { PossuiIntermediador: 'sim', IntermediadorNome: toTitleCase(nome), IntermediadorCelular: fmtCelular(cel) }, 'Intermediador definido', `${toTitleCase(nome)} · ${fmtCelular(cel)}`);
-}
+// V6.16: no perfil o intermediador só é mostrado; criar/alterar/tirar é feito em Editar Cliente
+// (ou pelo WhatsApp, em "Vincular como intermediador").
 async function _gravarIntermediador(clienteId, campos, hist, detalhe, recarregar = true) {
   showLoading();
   try {
@@ -23032,7 +23112,12 @@ async function agEnviarAgendamento(extra) {
     try { await registrarMovimentacao('Agendar Avaliação', `${c.Title || ''} — ${det}`, c.id); } catch (e) {}
     hideLoading();
     document.getElementById('modal-ag')?.remove();
-    toast(`${AG_NOME[ctx.papel]} agendada para ${agFmtQuando(a)}.${(a.substituidos || []).length ? ' A data antiga foi desmarcada e a vaga liberada.' : ''}`, 'success');
+    toast(`${AG_NOME[ctx.papel]} agendada para ${agFmtQuando(a)}.${(a.substituidos || []).length ? ' A data antiga foi desmarcada e a vaga liberada.' : ''}${agTextoAviso(ctx.papel, a.avisoProfissional)}`, 'success');
+    if (a.avisoProfissional && ((a.avisoProfissional.falhas || []).length || a.avisoProfissional.semCelular)) {
+      toast(a.avisoProfissional.semCelular
+        ? `Aviso não enviado: ${ctx.papel === 'psicologa' ? 'a psicóloga' : 'o instrutor'} está sem celular cadastrado (Avaliações > Acessos).`
+        : `Não foi possível avisar ${ctx.papel === 'psicologa' ? 'a psicóloga' : 'o instrutor'} no WhatsApp: ${a.avisoProfissional.falhas[0].erro || 'erro'}.`, 'warning');
+    }
     agAposMudanca();
     if (ctx.papel === 'psicologa') {
       const quer = await confirmarModal({ titulo: 'Agendar o teste de tiro?', mensagem: `Avaliação psicológica de ${c.Title || ''} agendada para ${agFmtQuando(a)}. Deseja agendar o teste de tiro também?`, okLabel: 'Sim, agendar', okCor: '#b45309', icone: 'bi-bullseye' });
@@ -23059,6 +23144,11 @@ async function agEnviarAgendamento(extra) {
     try { const rv = await waApi(`/agenda/gestao/vagas?papel=${ctx.papel}`); ctx.vagas = rv.vagas || []; if (!ctx.vagas.some(v => String(v.id) === String(ctx.vagaId))) ctx.vagaId = null; agRenderVagas(); agAtualizarBotao(); } catch (e2) {}
     return false;
   }
+}
+// Trecho do aviso de sucesso: "Mensagem enviada para a psicóloga Ana."
+function agTextoAviso(papel, av) {
+  if (!av || !(av.enviados || []).length) return '';
+  return ` Mensagem enviada no WhatsApp ${papel === 'psicologa' ? 'da psicóloga' : 'do instrutor'} ${av.enviados.join(' e ')}.`;
 }
 // Depois de agendar/desmarcar: atualiza a página aberta (Avaliações ou perfil do cliente)
 function agAposMudanca() {
@@ -23101,9 +23191,9 @@ async function renderAvaliacoes() {
   const filtro = window._agFiltro || '';
   const abaBtn = (k, rot, ic) => `<button class="btn btn-sm ${aba === k ? 'btn-primary' : 'btn-outline'}" onclick="window._agAba='${k}';renderAvaliacoes()"><i class="bi ${ic} me-1"></i>${rot}</button>`;
   const topo = `<div class="toolbar" style="flex-wrap:wrap;gap:8px">
-    <div style="display:flex;gap:6px;flex-wrap:wrap">${abaBtn('agendadas', 'Agendadas', 'bi-calendar-check')}${abaBtn('anteriores', 'Anteriores', 'bi-calendar2-week')}${abaBtn('historico', 'Histórico', 'bi-clock-history')}${isAdminUser() ? abaBtn('acessos', 'Acessos', 'bi-key') : ''}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">${abaBtn('agendadas', 'Agendadas', 'bi-calendar-check')}${abaBtn('anteriores', 'Anteriores', 'bi-calendar2-week')}${abaBtn('historico', 'Histórico', 'bi-clock-history')}${isAdminUser() ? abaBtn('acessos', 'Acessos', 'bi-key') + abaBtn('mensagem', 'Mensagem automática', 'bi-chat-text') : ''}</div>
     <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-      ${aba !== 'acessos' ? `<select onchange="window._agFiltro=this.value;renderAvaliacoes()" style="width:auto"><option value="">Todas</option><option value="psicologa" ${filtro === 'psicologa' ? 'selected' : ''}>Avaliação Psicológica</option><option value="instrutor" ${filtro === 'instrutor' ? 'selected' : ''}>Teste de Tiro</option></select>` : ''}
+      ${aba !== 'acessos' && aba !== 'mensagem' ? `<select onchange="window._agFiltro=this.value;renderAvaliacoes()" style="width:auto"><option value="">Todas</option><option value="psicologa" ${filtro === 'psicologa' ? 'selected' : ''}>Avaliação Psicológica</option><option value="instrutor" ${filtro === 'instrutor' ? 'selected' : ''}>Teste de Tiro</option></select>` : ''}
       <button class="btn btn-primary btn-sm" onclick="abrirAgendarAvaliacoes()"><i class="bi bi-calendar-plus me-1"></i>Agendar Avaliações</button>
     </div></div>`;
   el.innerHTML = topo + '<div class="card"><div class="card-body" id="ag-pagina"><div style="padding:20px;text-align:center;color:var(--text-muted)">Carregando…</div></div></div>';
@@ -23112,6 +23202,7 @@ async function renderAvaliacoes() {
     if (aba === 'agendadas' || aba === 'anteriores') box.innerHTML = await _agTabelaAgendamentos(aba, filtro);
     else if (aba === 'historico') box.innerHTML = await _agTabelaHistorico(filtro);
     else if (aba === 'acessos') box.innerHTML = await _agAcessosHtml();
+    else if (aba === 'mensagem') box.innerHTML = await _agMensagemHtml();
   } catch (e) { box.innerHTML = `<div class="empty-state"><i class="bi bi-exclamation-triangle"></i><p>${esc(e.message)}</p></div>`; }
 }
 async function _agTabelaAgendamentos(aba, filtro) {
@@ -23190,20 +23281,24 @@ async function _agAcessosHtml() {
         <button class="btn-copy" onclick="copiarCampo(this)" data-val="${esc(link(p))}" title="Copiar link"><i class="bi bi-clipboard"></i></button></div>`).join('')}
     </div>
     <div class="table-wrapper"><table>
-      <thead><tr><th>Login</th><th>Nome</th><th>Agenda</th><th>Situação</th><th>Última alteração</th><th></th></tr></thead>
+      <thead><tr><th>Login</th><th>Nome</th><th>Agenda</th><th>Celular (WhatsApp)</th><th>Situação</th><th>Última alteração</th><th></th></tr></thead>
       <tbody>${lista.length ? lista.map(u => `<tr>
         <td style="font-weight:700">${esc(u.usuario)}</td><td>${esc(u.nome || '—')}</td><td>${esc(AG_PROFISSIONAL[u.papel] || u.papel)}</td>
+        <td style="white-space:nowrap">${u.celular ? esc(fmtCelular(String(u.celular).replace(/^55(?=\d{10,11}$)/, ''))) : '<span style="color:#b45309;font-size:12px"><i class="bi bi-exclamation-triangle me-1"></i>sem celular</span>'}
+          <button class="btn btn-ghost btn-sm" style="padding:1px 6px" title="Alterar o celular" onclick="agAlterarCelular('${escJs(u.usuario)}')"><i class="bi bi-pencil"></i></button></td>
         <td>${u.ativo ? '<span class="badge badge-green">Ativo</span>' : '<span class="badge badge-gray">Desativado</span>'}</td>
         <td style="font-size:12px">${esc(agFmtTs(u.alterado_em))}${u.alterado_por ? ' · ' + esc(u.alterado_por) : ''}</td>
         <td style="white-space:nowrap"><button class="btn btn-outline btn-sm" onclick="agTrocarSenha('${escJs(u.usuario)}')"><i class="bi bi-key me-1"></i>Trocar senha</button>
           <button class="btn btn-outline btn-sm" onclick="agAtivarUsuario('${escJs(u.usuario)}',${u.ativo ? 0 : 1})">${u.ativo ? 'Desativar' : 'Ativar'}</button></td>
-      </tr>`).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">Nenhum acesso criado ainda.</td></tr>'}</tbody>
+      </tr>`).join('') : '<tr><td colspan="7" style="text-align:center;color:var(--text-muted)">Nenhum acesso criado ainda.</td></tr>'}</tbody>
     </table></div>
+    <div style="font-size:12px;color:var(--text-muted);margin-top:8px"><i class="bi bi-whatsapp me-1" style="color:#25d366"></i>O celular recebe a mensagem automática quando um cliente é agendado na vaga e a lista do botão "Enviar vagas por WhatsApp".</div>
     <div class="form-section" style="margin-top:16px"><div class="form-section-title">Novo acesso</div><div class="form-body"><div class="form-grid">
       <div><label>Agenda</label><select id="ag-u-papel"><option value="psicologa">Psicóloga</option><option value="instrutor">Instrutor de Tiro</option></select></div>
       <div><label>Nome</label><input id="ag-u-nome" placeholder="Ex.: Dra. Ana" /></div>
       <div><label>Login</label><input id="ag-u-login" placeholder="Ex.: psicologa" autocomplete="off" style="text-transform:lowercase" /></div>
       <div><label>Senha (mín. 6 caracteres)</label><input id="ag-u-senha" type="password" autocomplete="new-password" /></div>
+      <div><label>Celular (WhatsApp)</label><input id="ag-u-celular" placeholder="(54) 99999-9999" oninput="this.value=fmtCelular(this.value)" maxlength="15" /></div>
     </div><div style="margin-top:10px"><button class="btn btn-primary btn-sm" onclick="agCriarUsuario()"><i class="bi bi-person-plus me-1"></i>Criar acesso</button></div></div></div>`;
 }
 async function agSalvarUsuario(dados, msgOk) {
@@ -23217,8 +23312,9 @@ async function agSalvarUsuario(dados, msgOk) {
 }
 async function agCriarUsuario() {
   const v = id => (document.getElementById(id)?.value || '').trim();
-  const dados = { papel: v('ag-u-papel'), nome: v('ag-u-nome'), usuario: v('ag-u-login').toLowerCase(), senha: document.getElementById('ag-u-senha')?.value || '' };
+  const dados = { papel: v('ag-u-papel'), nome: v('ag-u-nome'), usuario: v('ag-u-login').toLowerCase(), senha: document.getElementById('ag-u-senha')?.value || '', celular: v('ag-u-celular') };
   if (!dados.usuario || !dados.senha) { toast('Preencha o login e a senha.', 'warning'); return; }
+  if (dados.celular && dados.celular.replace(/\D/g, '').length < 10) { toast('Celular incompleto: informe o DDD e o número.', 'warning'); return; }
   if ((window._agUsuarios || []).some(u => u.usuario === dados.usuario)) { toast('Já existe um acesso com este login. Use "Trocar senha".', 'warning'); return; }
   if (await agSalvarUsuario(dados, `Acesso "${dados.usuario}" criado.`)) renderAvaliacoes();
 }
@@ -23243,6 +23339,94 @@ async function agTrocarSenha(usuario) {
     if (await agSalvarUsuario({ usuario, senha }, `Senha de "${usuario}" trocada.`)) { m.remove(); renderAvaliacoes(); }
   };
 }
+// V6.16: celular (WhatsApp) de cada acesso
+async function agAlterarCelular(usuario) {
+  const u = (window._agUsuarios || []).find(x => x.usuario === usuario) || {};
+  document.getElementById('modal-ag-cel')?.remove();
+  const m = document.createElement('div');
+  m.id = 'modal-ag-cel';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  const atual = u.celular ? fmtCelular(String(u.celular).replace(/^55(?=\d{10,11}$)/, '')) : '';
+  m.innerHTML = `<div style="background:#fff;border-radius:14px;padding:22px;max-width:400px;width:100%">
+    <h3 style="margin:0 0 12px;font-size:16px"><i class="bi bi-whatsapp me-2" style="color:#25d366"></i>Celular — ${esc(u.nome || usuario)}</h3>
+    <label style="font-size:13px">Celular (WhatsApp) com DDD</label><input id="ag-cel-novo" value="${esc(atual)}" placeholder="(54) 99999-9999" oninput="this.value=fmtCelular(this.value)" maxlength="15" style="width:100%" />
+    <p style="font-size:12px;color:var(--text-muted);margin:8px 0 0">Para este número vão as mensagens automáticas de novo agendamento e a lista de agendados. Deixe vazio para não enviar.</p>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+      <button class="btn btn-outline btn-sm" onclick="document.getElementById('modal-ag-cel').remove()">Cancelar</button>
+      <button class="btn btn-primary btn-sm" id="ag-btn-cel">Salvar</button></div></div>`;
+  document.body.appendChild(m);
+  setTimeout(() => document.getElementById('ag-cel-novo')?.focus(), 50);
+  document.getElementById('ag-btn-cel').onclick = async () => {
+    const cel = (document.getElementById('ag-cel-novo').value || '').trim();
+    if (cel && cel.replace(/\D/g, '').length < 10) { toast('Celular incompleto: informe o DDD e o número.', 'warning'); return; }
+    if (await agSalvarUsuario({ usuario, celular: cel }, cel ? `Celular de "${usuario}" salvo.` : `Celular de "${usuario}" removido.`)) { m.remove(); renderAvaliacoes(); }
+  };
+}
+
+// V6.16: modelo da mensagem enviada ao profissional quando um cliente é agendado (só administradores)
+async function _agMensagemHtml() {
+  const r = await waApi('/agenda/gestao/config');
+  window._agCfgMsg = r;
+  const vars = (r.variaveis || []).map(v => `<button type="button" class="btn btn-ghost btn-sm" style="font-size:11.5px;padding:2px 7px;border:1px solid var(--border)" title="${esc(v.desc)}" onclick="agInserirVariavel(this.dataset.v)" data-v="{${esc(v.chave)}}">{${esc(v.chave)}}</button>`).join(' ');
+  const bloco = (p) => {
+    const alt = r.alterados && r.alterados[p];
+    return `<div class="form-section" style="margin-bottom:14px"><div class="form-section-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <span>${p === 'psicologa' ? '🧠 Psicóloga — Avaliação Psicológica' : '🎯 Instrutor de Tiro — Teste de Tiro'}</span>
+        <span style="font-size:11.5px;font-weight:400;color:var(--text-muted)">${alt ? `Alterado em ${esc(agFmtTs(alt.em))}${alt.por ? ' por ' + esc(alt.por) : ''}` : 'Usando o modelo padrão'}</span></div>
+      <div class="form-body">
+        <textarea id="ag-modelo-${p}" rows="12" onfocus="window._agModeloFoco=this" oninput="agPreviaModelo('${p}')" style="width:100%;box-sizing:border-box;font-family:inherit;font-size:13px;resize:vertical">${esc((r.modelos || {})[p] || '')}</textarea>
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:6px">
+          <button class="btn btn-ghost btn-sm" onclick="agRestaurarModelo('${p}')"><i class="bi bi-arrow-counterclockwise me-1"></i>Restaurar padrão</button>
+        </div>
+        <div style="font-size:12px;font-weight:600;margin:10px 0 4px">Prévia (exemplo)</div>
+        <div id="ag-previa-${p}" style="background:#d9fdd3;border-radius:8px;padding:10px 12px;font-size:13px;line-height:1.45;white-space:pre-wrap;max-width:460px"></div>
+      </div></div>`;
+  };
+  setTimeout(() => { agPreviaModelo('psicologa'); agPreviaModelo('instrutor'); }, 0);
+  return `<p style="font-size:13px;color:var(--text-muted);margin:0 0 10px">Quando alguém agenda um cliente numa vaga, o sistema manda esta mensagem no WhatsApp do profissional (celular cadastrado na aba <strong>Acessos</strong>). Clique numa palavra entre chaves para colocá-la no texto: ela é trocada pela informação do agendamento.</p>
+    <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:14px">${vars}</div>
+    ${bloco('psicologa')}${bloco('instrutor')}
+    <div style="display:flex;justify-content:flex-end"><button class="btn btn-primary" onclick="agSalvarModelos()"><i class="bi bi-floppy me-1"></i>Salvar mensagens</button></div>`;
+}
+const AG_EXEMPLO_MODELO = {
+  profissional: 'Ana Souza', data: '15/12/2026', dia_semana: 'ter', hora: '14:00', cliente: 'Carlos da Silva', cpf: '123.456.789-01',
+  cr: '123456', finalidade: 'Aquisição', armas: 'Pistola, Revólver', situacao_psi: 'Avaliação Psicológica agendada para 14/12/2026 09:00 com a psicóloga Ana Souza',
+  agendado_por: 'Priscila', vagas_livres: '1',
+};
+function agPreviaModelo(p) {
+  const ta = document.getElementById('ag-modelo-' + p), out = document.getElementById('ag-previa-' + p);
+  if (!ta || !out) return;
+  const ex = { ...AG_EXEMPLO_MODELO, ...(p === 'psicologa' ? { profissional: 'Ana Souza' } : { profissional: 'João Pereira' }) };
+  const txt = (ta.value.trim() || ((window._agCfgMsg || {}).padroes || {})[p] || '').replace(/\{(\w+)\}/g, (m, k) => (k in ex ? ex[k] : m));
+  out.innerHTML = waFmtTexto(txt);
+}
+function agInserirVariavel(v) {
+  const ta = window._agModeloFoco && document.body.contains(window._agModeloFoco) ? window._agModeloFoco : document.getElementById('ag-modelo-psicologa');
+  if (!ta) return;
+  const ini = ta.selectionStart ?? ta.value.length, fim = ta.selectionEnd ?? ta.value.length;
+  ta.value = ta.value.slice(0, ini) + v + ta.value.slice(fim);
+  ta.focus(); ta.selectionStart = ta.selectionEnd = ini + v.length;
+  agPreviaModelo(ta.id.replace('ag-modelo-', ''));
+}
+function agRestaurarModelo(p) {
+  const ta = document.getElementById('ag-modelo-' + p);
+  const pad = ((window._agCfgMsg || {}).padroes || {})[p];
+  if (ta && pad) { ta.value = pad; agPreviaModelo(p); toast('Modelo padrão colocado. Clique em "Salvar mensagens" para confirmar.', 'info'); }
+}
+async function agSalvarModelos() {
+  const modelos = {};
+  ['psicologa', 'instrutor'].forEach(p => { const ta = document.getElementById('ag-modelo-' + p); if (ta) modelos[p] = ta.value; });
+  const ok = await confirmarModal({ titulo: 'Salvar as mensagens?', mensagem: 'Os próximos agendamentos vão usar estes textos na mensagem enviada à psicóloga e ao instrutor.', okLabel: 'Salvar', icone: 'bi-chat-text' });
+  if (!ok) return;
+  showLoading();
+  try {
+    await waApi('/agenda/gestao/config', { method: 'POST', body: JSON.stringify({ modelos }) });
+    try { await registrarMovimentacao('Mensagem da Agenda', 'Modelo da mensagem de agendamento alterado'); } catch (e) {}
+    toast('Mensagens salvas.', 'success');
+    renderAvaliacoes();
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
+}
+
 async function agAtivarUsuario(usuario, ativo) {
   const ok = await confirmarModal({ titulo: ativo ? 'Ativar acesso?' : 'Desativar acesso?', mensagem: ativo ? `O login "${usuario}" voltará a entrar na agenda.` : `O login "${usuario}" não conseguirá mais entrar na agenda (quem estiver usando sai na hora).`, okLabel: ativo ? 'Ativar' : 'Desativar', okCor: ativo ? '#16a34a' : '#dc2626', icone: 'bi-person-lock' });
   if (!ok) return;
