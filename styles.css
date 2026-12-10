@@ -432,3 +432,9 @@ select { cursor: pointer; }
 
 /* Botão "Agendar Avaliações" no topo: só o ícone em telas pequenas */
 @media (max-width: 640px) { .btn-ag-txt { display: none; } }
+
+/* Foto do intermediador, embaixo da foto do cliente (V6.17) */
+.profile-avatar.perfil-avatar-int {
+  width: 34px; height: 34px; font-size: 12px;
+  background: #c2410c; border: 2px solid #fff; box-shadow: 0 0 0 1px #fdba74;
+}

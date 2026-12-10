@@ -1454,7 +1454,7 @@ const CONFIG_EXTRAS = {};
 const CERTIDOES_CONFIG = [
   { keyword: 'Federal',       label: 'Justiça Federal (TRF4)',   url: 'https://www2.trf4.jus.br/trf4/processos/certidao/index.php' },
   { keyword: 'Estadual',      label: 'Justiça Estadual (TJRS)',  url: 'https://www.tjrs.jus.br/novo/processos-e-servicos/servicos-processuais/emissao-de-antecedentes-e-certidoes/' },
-  { keyword: 'Militar',       label: 'Justiça Militar (STM)',    url: 'https://www2.stm.jus.br/ceneg_internet/emitir/index.php' },
+  { keyword: 'Militar',       label: 'Justiça Militar (STM)',    url: 'https://www.stm.jus.br/servicos-ao-cidadao/atendimentoaocidadao/certidao-negativa' },
   { keyword: 'Eleitoral',     label: 'Crimes Eleitorais (TSE)',  url: 'https://www.tse.jus.br/servicos-eleitorais/autoatendimento-eleitoral#/' },
   { keyword: 'Polícia Civil', label: 'Polícia Civil (RS)',       url: 'https://www.pc.rs.gov.br/emitir-certidao-de-antecedentes-policiais' },
 ];
@@ -2440,7 +2440,10 @@ async function renderClientePerfil(id, tab = 'dados') {
     ${inativo ? `<div style="background:#fee2e2;color:#991b1b;padding:10px 16px;border-radius:8px;margin-bottom:12px;font-size:13px;font-weight:600"><i class="bi bi-person-x me-1"></i>Cliente Inativado — ações de criação bloqueadas para este cliente</div>` : ''}
     ${portalBloqueado ? `<div style="background:#fef3c7;color:#92400e;padding:10px 16px;border-radius:8px;margin-bottom:12px;font-size:13px;font-weight:600"><i class="bi bi-shield-lock me-1"></i>Acesso ao Portal bloqueado${cliente.PortalBloqueadoAte ? ' até ' + fmtDate(cliente.PortalBloqueadoAte) : ' sem prazo definido'}</div>` : ''}
     <div class="profile-header">
-      <div class="profile-avatar" id="perfil-avatar-${esc(String(id))}">${getInitials(cliente.Title)}</div>
+      ${cliente.PossuiIntermediador === 'sim' ? `<div style="display:flex;flex-direction:column;align-items:center;gap:6px;flex-shrink:0">
+        <div class="profile-avatar" id="perfil-avatar-${esc(String(id))}">${getInitials(cliente.Title)}</div>
+        <div class="profile-avatar perfil-avatar-int" id="perfil-avatar-int-${esc(String(id))}" title="Intermediador: ${esc(cliente.IntermediadorNome || '—')}">${getInitials(cliente.IntermediadorNome || '?')}</div>
+      </div>` : `<div class="profile-avatar" id="perfil-avatar-${esc(String(id))}">${getInitials(cliente.Title)}</div>`}
       <div class="profile-info">
         <h2><span class="${clienteVIP(cliente) ? 'nome-vip' : ''}">${esc(cliente.Title)}</span>${cliente.PossuiIntermediador === 'sim' && cliente.IntermediadorNome ? ` <span style="font-size:14px;font-weight:500;color:var(--text-muted)" title="Intermediador: quem fala pelo cliente">(${esc(cliente.IntermediadorNome)})</span>` : ''}${clienteVIP(cliente) ? ' <span class="badge badge-vip" style="vertical-align:middle"><i class="bi bi-award-fill"></i> VIP</span>' : ''}${inativo ? ' <span class="badge badge-red" style="vertical-align:middle">Inativo</span>' : ''}</h2>
         <p>CPF: ${esc(cliente.CPF || '—')} &nbsp;·&nbsp; CR: ${esc(cliente.NumeroCR || '—')} &nbsp;·&nbsp; ${cats || '<span class="badge badge-gray">Sem categoria</span>'}</p>
@@ -18883,17 +18886,47 @@ function _cardResumoOperador(op, processos, demandas, orcamentos, opts = {}) {
   </div>`;
 }
 
+// CRAF do cliente que vence primeiro (para demandas com Renovação de CRAF).
+// Considera só o CRAF mais novo de cada arma em uso (o antigo, já renovado, não conta).
+function crafMaisProximoCliente(clienteId, docs, armas) {
+  const armaMap = {}; (armas || []).forEach(a => { armaMap[String(a.id)] = a; });
+  const porArma = {};
+  (docs || []).forEach(d => {
+    if (d.TipoDocumento !== 'CRAF' || String(d.ClienteId) !== String(clienteId) || d.Desconsiderada === 'sim') return;
+    const iso = normISO(d.DataValidade || ''); if (!iso) return;
+    const arma = d.ArmaVinculadaId ? armaMap[String(d.ArmaVinculadaId)] : null;
+    if (arma && armaForaDeUso(arma)) return;
+    const chave = d.ArmaVinculadaId ? 'a' + d.ArmaVinculadaId : 'd' + d.id;
+    if (!porArma[chave] || iso > porArma[chave].iso) porArma[chave] = { iso, arma, doc: d };
+  });
+  return Object.values(porArma).sort((a, b) => a.iso.localeCompare(b.iso))[0] || null;
+}
+// Cores: vermelho = vencido ou até 30 dias; amarelo = até 60 dias; verde = mais de 60 dias.
+function corVencimentoCraf(dias) { return dias <= 30 ? 'red' : (dias <= CONFIG.diasAlertaVencimento ? 'yellow' : 'green'); }
+function badgeCrafMaisProximo(clienteId, docs, armas) {
+  const c = crafMaisProximoCliente(clienteId, docs, armas);
+  if (!c) return '<div style="font-size:11px;color:var(--text-muted);margin-top:3px"><i class="bi bi-file-earmark-text me-1"></i>CRAF: sem validade cadastrada</div>';
+  const dias = daysBetween(c.iso);
+  const cor = corVencimentoCraf(dias);
+  const estilo = { red: 'background:#fee2e2;color:#991b1b', yellow: 'background:#fef9c3;color:#854d0e', green: 'background:#dcfce7;color:#166534' }[cor];
+  const quando = dias < 0 ? `vencido há ${-dias}d` : (dias === 0 ? 'vence hoje' : `${dias}d`);
+  const armaDesc = c.arma ? [c.arma.Especie, c.arma.Marca, c.arma.Modelo].filter(Boolean).join(' ') : (c.doc.ArmaVinculadaDesc || '');
+  return `<div style="margin-top:3px"><span class="badge craf-venc-${cor}" style="${estilo};font-size:11px" title="CRAF que vence primeiro${armaDesc ? ': ' + esc(armaDesc) : ''}"><i class="bi bi-file-earmark-text me-1"></i>CRAF ${dias < 0 ? 'venceu' : 'vence'} ${fmtDate(c.iso)} (${quando})</span></div>`;
+}
+
 async function renderControleDemandas() {
   if (!isAdminUser()) { document.getElementById('page-content').innerHTML = `<div class="empty-state"><i class="bi bi-lock"></i><p>Acesso restrito a administradores.</p></div>`; return; }
   document.getElementById('page-title').textContent = 'Controle de Demandas';
   showLoading();
   try {
-    const [demandasRaw, processos, orcRaw, clientes, ajustesRaw] = await Promise.all([
+    const [demandasRaw, processos, orcRaw, clientes, ajustesRaw, docsTodos, armasTodas] = await Promise.all([
       App.graph._readFile('demandas').catch(() => []),
       App.getProcessos(),
       App.graph._readFile('orcamentos').catch(() => []),
       App.getClientes(),
       App.graph._readFile('extras_ajustes').catch(() => ({})),
+      App.getDocumentos().catch(() => []),
+      App.getArmas().catch(() => []),
     ]);
     const demandas = Array.isArray(demandasRaw) ? demandasRaw : [];
     const orcamentos = Array.isArray(orcRaw) ? orcRaw : [];
@@ -18986,7 +19019,7 @@ async function renderControleDemandas() {
         <td style="font-weight:700;white-space:nowrap">${esc(d.numero||'—')}${badgeDesmembramentoDemanda(d)}</td>
         <td style="white-space:nowrap;font-size:12px">${esc(d.orcamentoNumero||'—')}</td>
         <td style="text-align:center">${_2fa ? '<span class="badge badge-blue" title="Verificação em 2 etapas ativa"><i class="bi bi-shield-lock-fill"></i></span>' : '<span style="color:var(--text-muted)">—</span>'}</td>
-        <td>${esc(d.clienteNome||'—')}</td>
+        <td>${esc(d.clienteNome||'—')}${(d.itens||[]).some(it => ehRenovacaoCRAF(it.tipo)) ? badgeCrafMaisProximo(d.clienteId, docsTodos, armasTodas) : ''}</td>
         <td style="white-space:nowrap;font-size:12px">${fmtDate(d.dataCriacao)}</td>
         <td style="font-size:12px">${progItems}</td>
         <td style="white-space:nowrap;font-weight:600">${_totalHtml}</td>
@@ -20503,7 +20536,18 @@ const _BM_CERTIDOES = `(async function(){
       else{fillInput(rgEl,d.rg);ok.push('RG');tryFill(byAttr('orgao',sc)||byLabel('expedidor',sc)||byLabel('emissor',sc),d.orgaoEmissor,'OrgaoEmissor');}
     }else{miss.push('RG');tryFill(byAttr('orgao',sc)||byLabel('expedidor',sc)||byLabel('emissor',sc),d.orgaoEmissor,'OrgaoEmissor');}
     tryFill(byAttr('endereco',sc)||byAttr('logradouro',sc)||byLabel('endere\\u00e7o',sc)||byLabel('logradouro',sc),[d.endereco,d.numero,d.complemento,d.bairro,d.cidade].filter(Boolean).join(', '),'Endereco');
+  }else if(h.includes('stm')&&D.querySelector('input[name="txt_cpf"],input[name="txt_dt_nasc"]')){
+    tryFill(D.querySelector('input[name="txt_nome"]'),d.nome,'Nome');
+    tryFill(D.querySelector('input[name="txt_cpf"]'),cpfD,'CPF');
+    var dn=D.querySelector('input[name="txt_dt_nasc"]');
+    tryFill(dn,dn&&dn.type==='date'?(d.dataNascimento||'').slice(0,10):dateISO(d.dataNascimento),'DataNasc');
+    tryFill(D.querySelector('input[name="txt_nome_mae"]'),d.nomeMae,'NomeMae');
   }else if(h.includes('stm')){
+    var fCeneg=Array.from(document.querySelectorAll('iframe')).map(function(f){return f.src||f.getAttribute('src')||'';}).filter(function(u){return /ceneg\\.stm\\.jus\\.br\\/emitir/.test(u);})[0];
+    if(fCeneg&&!D.querySelector('input[name^="txt_"]')){
+      await cacAlert('O formulario do STM fica dentro de outra pagina, que o navegador nao deixa preencher daqui.\\n\\nVou abrir o formulario direto. Quando abrir, clique no favorito de novo.');
+      location.href=fCeneg;return;
+    }
     if(!D.querySelector('form[name="form_certidao"],input[name^="txt_"]')){
       var iframes=document.querySelectorAll('iframe');
       var srcs=Array.from(iframes).map(function(f){return f.src||f.getAttribute('src');}).filter(Boolean);
@@ -20585,6 +20629,18 @@ const ARMA_ENUMS = {
 function _armaSemAcento(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, ''); }
 function _armaUp(s) { return _armaSemAcento(s).toUpperCase().trim(); }
 
+// Siglas/nomes alternativos de país que o SINARM mostra (ex.: "EUA")
+const _PAIS_APELIDOS = { EUA: 'Estados Unidos', USA: 'Estados Unidos', US: 'Estados Unidos', ESTADOSUNIDOSDAAMERICA: 'Estados Unidos',
+  TCHEQUIA: 'República Tcheca', REPUBLICACHECA: 'República Tcheca', REPUBLICATCHECA: 'República Tcheca', BRA: 'Brasil', BR: 'Brasil' };
+// Comprimento do cano em mm (o SINARM mostra o número e a unidade em campos separados)
+function _comprimentoCanoMm(numero, unidade) {
+  const n = parseFloat(String(numero || '').replace(',', '.').replace(/[^\d.]/g, ''));
+  if (!isFinite(n) || n <= 0) return null;
+  const u = _armaUp(unidade);
+  const mm = /POLEGADA|^POL|INCH|"/.test(u) ? n * 25.4 : (/^CENTIMETRO|^CM/.test(u) ? n * 10 : n);
+  return String(Math.round(mm));
+}
+
 // Converte um objeto "cru" raspado do SINARM nos campos internos da arma.
 // Aceita chaves flexíveis (numeroSerie, especie, calibre, grupoCalibre, ...).
 function mapearArmaSinarm(raw) {
@@ -20605,7 +20661,10 @@ function mapearArmaSinarm(raw) {
   const GrupoCalibre = grpRaw.includes('RESTRITO') ? 'Restrito' : (grpRaw.includes('PERMITIDO') ? 'Permitido' : '');
 
   // País (igualdade e, se falhar, por "contém")
-  const paisRaw = _armaUp(val('paisFabricacao', 'País Fabricação', 'País de Fabricação'));
+  let paisRaw = _armaUp(val('paisFabricacao', 'País Fabricação', 'País de Fabricação'));
+  const paisSigla = paisRaw.replace(/[^A-Z]/g, '');
+  if (_PAIS_APELIDOS[paisSigla]) paisRaw = _armaUp(_PAIS_APELIDOS[paisSigla]);
+  else if (/^ESTADOS UNIDOS/.test(paisRaw)) paisRaw = 'ESTADOS UNIDOS';
   let PaisFabricacao = PAISES_FABRICACAO.find(p => _armaUp(p) === paisRaw) || '';
   if (!PaisFabricacao && paisRaw) PaisFabricacao = PAISES_FABRICACAO.filter(p => paisRaw.includes(_armaUp(p))).sort((a, b) => b.length - a.length)[0] || '';
 
@@ -20650,7 +20709,7 @@ function mapearArmaSinarm(raw) {
     PaisFabricacao,
     CapacidadeTiro: val('capacidadeTiro', 'Quant. Capacidade Cartucho'),
     NumeroCanos,
-    ComprimentoCano: null,
+    ComprimentoCano: _comprimentoCanoMm(val('comprimentoCano', 'Nº do comprimento do Cano'), val('unidadeComprimentoCano', 'Und. De Modelo do Comprimento do Cano')),
     AlmaCano,
     NumeroRaias:    val('numeroRaias', 'Nº de Raias').replace(/\D/g, ''),
     SentidoRaias,
@@ -20818,6 +20877,8 @@ function _importEditar(i) {
         ${campo('Sentido da Raia', sel('SentidoRaias', a.SentidoRaias))}
         ${campo('Acabamento', sel('Acabamento', a.Acabamento))}
         ${campo('Funcionamento', sel('Funcionamento', a.Funcionamento))}
+        ${campo('Compr. do Cano (mm)', inp('ComprimentoCano', a.ComprimentoCano, 'number'))}
+        ${campo('Nº SIGMA', inp('NumeroSIGMA', a.NumeroSIGMA))}
       </div>
       <div style="margin-top:8px;text-align:right">
         <button onclick="this.closest('[style*=fixed]').remove()" class="btn btn-outline btn-sm">Cancelar</button>
@@ -20862,6 +20923,18 @@ function tx(el){return el?(el.textContent||'').replace(/\\s+/g,' ').trim():'';}
 function v(id){var e=document.getElementById(id);return e?(e.value||'').trim():'';}
 function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
 async function waitFor(fn,ms){var t=Date.now();while(Date.now()-t<(ms||6000)){var r=fn();if(r)return r;await sleep(150);}return null;}
+// Le um campo do detalhe pelo NOME escrito na tela (ex.: "Quant. Capacidade Cartucho"); o id antigo fica de reserva
+function nl(s){return up(s).replace(/[\\u00ba\\u00b0\\u00aa.:*]/g,' ').replace(/\\s+/g,' ').trim();}
+function escopo(){var n=document.getElementById('nrOrdem');while(n&&n!==document.body){var T=up(n.textContent||'');if(T.indexOf('ORDEM')>=0&&T.indexOf('FUNCIONAMENTO')>=0)return n;n=n.parentElement;}return document;}
+function valCampo(f){if(!f)return '';if(f.tagName==='SELECT'){var o=f.options[f.selectedIndex];var t=o?tx(o):'';return /SELECIONE/i.test(t)?'':t;}if(f.tagName==='INPUT'||f.tagName==='TEXTAREA'){var vv=(f.value||'').trim();return vv==='[object Object]'?'':vv;}return tx(f);}
+function porRotulo(nomes){var alvo=nomes.map(nl),sc=escopo();var labs=sc.querySelectorAll('label,mat-label,span,div,p,td,th,dt,legend,strong,b');
+  for(var i=0;i<labs.length;i++){var lab=labs[i];if(lab.tagName!=='LABEL'&&lab.childElementCount>0)continue;if(alvo.indexOf(nl(tx(lab)))<0)continue;
+    var fid=lab.getAttribute&&lab.getAttribute('for');if(fid){var fe=document.getElementById(fid);if(fe){var r0=valCampo(fe);if(r0)return r0;}}
+    var a=lab.parentElement;for(var nv=0;a&&nv<4;nv++,a=a.parentElement){var fs=Array.from(a.querySelectorAll('input:not([type=hidden]),textarea,select,.ui-dropdown-label,.p-dropdown-label,mat-select')).filter(function(f){return !f.closest('.ui-helper-hidden-accessible')&&(lab.compareDocumentPosition(f)&4);});
+      if(fs.length){var r1=valCampo(fs[0]);if(r1)return r1;break;}
+      var resto=tx(a).replace(tx(lab),'').trim();if(resto&&resto.length<80)return resto;}
+  }return '';}
+function c(nomes,ids){var r=porRotulo(nomes);if(r)return r;for(var i=0;i<(ids||[]).length;i++){var x=v(ids[i]);if(x)return x;}return '';}
 // 1) Lista do acervo: pega serial + data de aquisicao (e campos principais como reserva)
 var linhas=Array.from(document.querySelectorAll('tr')).filter(function(tr){return /Calibre\\(s\\)/i.test(tr.textContent||'');});
 if(!linhas.length){alert('Nao encontrei as armas. Abra a aba "Acervo" (a LISTA de armas) e clique o favorito novamente.');return;}
@@ -20896,7 +20969,7 @@ for(var i=0;i<lista.length;i++){
       if(okOpen){
         await sleep(250);
         var s=v('nrOrdem')||v('numArma')||L.serie;lastSerie=s;opened=true;
-        armas.push({numeroSerie:s,status:v('status'),atividade:v('atividade')||L.atividade,modelo:v('modelo')||L.modelo,calibre:v('calibre')||L.calibre,especie:v('especie')||L.especie,marca:v('marca')||L.marca,grupoCalibre:v('grupoCalibre')||L.grupoCalibre,capacidadeTiro:v('capacidade'),paisFabricacao:v('pais')||L.paisFabricacao,numeroCanos:v('numCanos'),almaCano:v('canoAlma'),numeroRaias:v('numRaias'),sentidoRaias:v('sentRaia'),acabamento:v('acabamento'),funcionamento:v('funcionamento'),dataAquisicao:L.dataAquisicao});
+        armas.push({numeroSerie:s,status:c(['STATUS'],['status']),atividade:c(['ATIVIDADE'],['atividade'])||L.atividade,modelo:c(['MODELO'],['modelo'])||L.modelo,calibre:c(['CALIBRE'],['calibre'])||L.calibre,especie:c(['ESPECIE'],['especie'])||L.especie,marca:c(['MARCA'],['marca'])||L.marca,grupoCalibre:c(['GRUPO CALIBRE','GRUPO DO CALIBRE','GRUPO DE CALIBRE'],['grupoCalibre'])||L.grupoCalibre,capacidadeTiro:c(['QUANT CAPACIDADE CARTUCHO','QUANTIDADE CAPACIDADE CARTUCHO','CAPACIDADE CARTUCHO','CAPACIDADE'],['capacidade','qtdCapacidade','capacidadeCartucho']),paisFabricacao:c(['PAIS DE FABRICACAO','PAIS FABRICACAO'],['pais','paisFabricacao'])||L.paisFabricacao,numeroCanos:c(['N DE CANOS','NUMERO DE CANOS','QUANTIDADE DE CANOS'],['numCanos','nrCanos','numeroCanos']),almaCano:c(['ALMA DO CANO'],['canoAlma']),numeroRaias:c(['N DE RAIAS','NUMERO DE RAIAS'],['numRaias']),sentidoRaias:c(['SENTIDO DA RAIA','SENTIDO DAS RAIAS'],['sentRaia']),acabamento:c(['ACABAMENTO'],['acabamento']),funcionamento:c(['FUNCIONAMENTO'],['funcionamento']),numeroSigma:c(['NUMERO SIGMA','N SIGMA','NUMERO DO SIGMA'],['numSigma','nrSigma','numeroSigma']),comprimentoCano:c(['N DO COMPRIMENTO DO CANO','COMPRIMENTO DO CANO'],['numComprimentoCano','comprimentoCano']),unidadeComprimentoCano:c(['UND DE MODELO DO COMPRIMENTO DO CANO','UNIDADE DO COMPRIMENTO DO CANO','UND DO COMPRIMENTO DO CANO'],['undComprimentoCano']),dataAquisicao:L.dataAquisicao});
         var f=acharFechar();if(f)realClick(f);
         await waitFor(function(){return !document.getElementById('nrOrdem');},4000);
         await sleep(350);
@@ -22390,6 +22463,7 @@ async function fotoWhatsAppCliente(cliente) {
   return '';
 }
 async function _perfilCarregarFoto(cliente) {
+  if (cliente && cliente.PossuiIntermediador === 'sim') _perfilCarregarFotoIntermediador(cliente);
   const url = await fotoWhatsAppCliente(cliente);
   if (!url) return;
   for (let i = 0; i < 20; i++) {                       // espera o cabeçalho do perfil aparecer
@@ -22405,6 +22479,25 @@ async function _perfilCarregarFoto(cliente) {
   }
 }
 
+
+// Foto do WhatsApp do intermediador (pelo celular dele), mostrada embaixo da foto do cliente.
+async function _perfilCarregarFotoIntermediador(cliente) {
+  const dig = String(cliente.IntermediadorCelular || '').replace(/\D/g, '');
+  if (dig.length < 10) return;
+  const url = await fotoWhatsAppCliente({ id: 'int:' + dig, Celular: cliente.IntermediadorCelular });
+  if (!url) return;
+  for (let i = 0; i < 20; i++) {
+    const el = document.getElementById('perfil-avatar-int-' + cliente.id);
+    if (el) {
+      const iniciais = el.innerHTML;
+      el.innerHTML = `<img src="${esc(url)}" alt="" style="width:100%;height:100%;border-radius:50%;object-fit:cover;display:block" />`;
+      el.style.background = 'transparent';
+      el.querySelector('img').onerror = () => { el.innerHTML = iniciais; el.style.background = ''; };
+      return;
+    }
+    await new Promise(r => setTimeout(r, 100));
+  }
+}
 
 // Orçamento com Aviso Futuro: cliente já avisado — sai do card (fica registrado quando e por quem)
 async function concluirAvisoFuturo(orcId) {
@@ -22875,8 +22968,18 @@ function agTiposTTValidosEm(c, data) {
   return AG_ARMAS.filter(t => m[t] && m[t] >= data);
 }
 // Motivo para a vaga não servir a este cliente (ou '' se pode agendar)
+// Regra: agendar com no mínimo 3 dias de antecedência, contando o dia de hoje
+// (hoje é o 1º dia; a primeira data possível é depois de amanhã). O servidor confere de novo.
+const AG_ANTECEDENCIA_DIAS = 3;
+function agPrimeiraDataAgendavel() {
+  const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() + AG_ANTECEDENCIA_DIAS - 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 function agBloqueioVaga(ctx, v) {
-  const c = ctx && ctx.cliente; if (!c || !v) return '';
+  if (!v) return '';
+  const minima = (ctx && ctx.aPartirDe) || agPrimeiraDataAgendavel();
+  if (v.data < minima) return `Agendamentos precisam de no mínimo ${AG_ANTECEDENCIA_DIAS} dias de antecedência (contando hoje). Primeira data possível: ${fmtDate(minima)}`;
+  const c = ctx && ctx.cliente; if (!c) return '';
   if (ctx.papel === 'psicologa') {
     const val = agPsiValidade(c);
     return val && val >= v.data ? `Avaliação psicológica válida até ${fmtDate(val)}` : '';
@@ -22908,7 +23011,7 @@ async function agAbrirAgendamento(papel, clienteId) {
     const [clientes, rv] = await Promise.all([App.getClientes(), waApi(`/agenda/gestao/vagas?papel=${papel}`)]);
     const ativos = (clientes || []).filter(c => !isClienteInativo(c));
     const cliente = clienteId ? ativos.find(c => String(c.id) === String(clienteId)) || null : null;
-    window._ag = { papel, clientes: ativos, cliente, vagas: rv.vagas || [], vagaId: null };
+    window._ag = { papel, clientes: ativos, cliente, vagas: rv.vagas || [], vagaId: null, aPartirDe: rv.aPartirDe || null };
     document.getElementById('modal-ag')?.remove();
     const m = document.createElement('div');
     m.id = 'modal-ag';
@@ -22920,6 +23023,7 @@ async function agAbrirAgendamento(papel, clienteId) {
       </div>
       <div id="ag-cliente-box"></div>
       <div style="font-weight:600;font-size:13px;margin:14px 0 6px">Vagas abertas ${papel === 'psicologa' ? 'pela psicóloga' : 'pelo instrutor de tiro'}</div>
+      <div style="font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:6px 10px;margin-bottom:8px"><i class="bi bi-clock-history me-1"></i>Agendamento com no mínimo ${AG_ANTECEDENCIA_DIAS} dias de antecedência (contando hoje): só a partir de <strong>${fmtDate(rv.aPartirDe || agPrimeiraDataAgendavel())}</strong>.</div>
       <div id="ag-vagas-box"></div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
         <button class="btn btn-outline btn-sm" onclick="document.getElementById('modal-ag').remove()">Cancelar</button>
@@ -23011,6 +23115,7 @@ async function agClicarAgendar() {
   if (!ctx.vagaId) { toast('Escolha o dia e o horário.', 'warning'); return; }
   const vaga = ctx.vagas.find(v => String(v.id) === String(ctx.vagaId));
   const bloq = agBloqueioVaga(ctx, vaga);
+  if (bloq && /^Agendamentos precisam/.test(bloq)) { toast(bloq + '.', 'error'); return; }
   if (bloq) { toast(`Não é possível agendar: ${ctx.cliente.Title || 'o cliente'} já tem ${bloq.charAt(0).toLowerCase() + bloq.slice(1)}.`, 'error'); return; }
   if (ctx.papel === 'instrutor') { await agDadosTesteTiro(); return; }
   await agEnviarAgendamento({});
@@ -23141,7 +23246,7 @@ async function agEnviarAgendamento(extra) {
     }
     toast(e.message, 'error');
     // vaga pode ter acabado: recarrega a lista
-    try { const rv = await waApi(`/agenda/gestao/vagas?papel=${ctx.papel}`); ctx.vagas = rv.vagas || []; if (!ctx.vagas.some(v => String(v.id) === String(ctx.vagaId))) ctx.vagaId = null; agRenderVagas(); agAtualizarBotao(); } catch (e2) {}
+    try { const rv = await waApi(`/agenda/gestao/vagas?papel=${ctx.papel}`); ctx.vagas = rv.vagas || []; if (rv.aPartirDe) ctx.aPartirDe = rv.aPartirDe; if (!ctx.vagas.some(v => String(v.id) === String(ctx.vagaId))) ctx.vagaId = null; agRenderVagas(); agAtualizarBotao(); } catch (e2) {}
     return false;
   }
 }
