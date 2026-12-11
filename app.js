@@ -19056,7 +19056,9 @@ async function renderControleDemandas() {
       return `<th style="cursor:pointer;user-select:none;white-space:nowrap" onclick="sortDemandas('${col}')">${label} <span style="font-size:10px;color:${active ? 'var(--accent)' : '#9ca3af'}">${icon}</span></th>`;
     };
 
-    const linhasTabela = demandasOrdenadas.map(d => {
+    // V6.21: a tabela é dividida em dois cards — "A delegar" e "Delegadas"
+    const demandaADelegar = d => d.status !== 'Concluída' && (d.status === 'Aguardando Delegação' || !d.operador);
+    const linhaDemanda = (d, aDelegar) => {
       const statusBadge = d.status === 'Aguardando Delegação'
         ? `<span class="badge" style="background:#fef9c3;color:#92400e">Ag. Delegação</span>`
         : d.status === 'Aberta'
@@ -19102,29 +19104,36 @@ async function renderControleDemandas() {
         <td style="font-size:12px">${progItems}</td>
         <td style="white-space:nowrap;font-weight:600">${_totalHtml}</td>
         <td>${statusBadge}</td>
-        <td>${d.operador ? `<span class="badge badge-blue">${esc(d.operador)}</span>` : '<span style="color:var(--text-muted)">—</span>'}</td>
-        <td style="white-space:nowrap;font-size:12px">${d.dataDelegacao ? fmtDate(d.dataDelegacao) : '<span style="color:var(--text-muted)">—</span>'}</td>
+        ${aDelegar ? '' : `<td>${d.operador ? `<span class="badge badge-blue">${esc(d.operador)}</span>` : '<span style="color:var(--text-muted)">—</span>'}</td>
+        <td style="white-space:nowrap;font-size:12px">${d.dataDelegacao ? fmtDate(d.dataDelegacao) : '<span style="color:var(--text-muted)">—</span>'}</td>`}
         <td>${delegarOpts}</td>
         <td style="white-space:nowrap">${_podeDesm
           ? `<button class="btn btn-outline btn-sm" onclick="abrirDesmembrarDemanda('${d.id}')" title="Separar processos ainda não abertos (${_naoAbertos}) em outra demanda"><i class="bi bi-diagram-3 me-1"></i>Desmembrar</button>`
           : `<button class="btn btn-outline btn-sm" disabled title="${d.status === 'Concluída' ? 'Demanda concluída' : 'Todos os processos desta demanda já foram abertos'}"><i class="bi bi-diagram-3 me-1"></i>Desmembrar</button>`}
           <button class="btn btn-ghost btn-sm" onclick="excluirDemanda('${d.id}')" title="Excluir Demanda"><i class="bi bi-trash" style="color:var(--danger)"></i></button></td>
       </tr>`;
-    }).join('');
+    };
+    const listaADelegar = demandasOrdenadas.filter(demandaADelegar);
+    const listaDelegadas = demandasOrdenadas.filter(d => !demandaADelegar(d));
+    const cardDemandas = (id, titulo, icone, cor, lista, aDelegar, vazio) => `
+      <div class="card" id="${id}" style="margin-bottom:16px">
+        <div class="card-header"><h3><i class="bi ${icone} me-2" style="color:${cor}"></i>${titulo}</h3><span class="badge" style="background:${cor};color:#fff">${lista.length}</span></div>
+        <div class="card-body" style="padding:0">
+          ${lista.length ? `<div class="table-wrapper"><table>
+            <thead><tr>${thSort('numero','Nº')}${thSort('orcamento','Orçamento')}${thSort('2fa','<i class="bi bi-shield-lock" title="Verificação em 2 etapas"></i>')}${thSort('cliente','Cliente')}${thSort('criado','Criado em')}<th>Serviços / Progresso</th>${thSort('total','Total')}${thSort('status','Status')}${aDelegar ? '' : thSort('operador','Operador') + thSort('delegado','Delegado em')}<th>Delegar</th><th>Ações</th></tr></thead>
+            <tbody>${lista.map(d => linhaDemanda(d, aDelegar)).join('')}</tbody>
+          </table></div>` : `<div class="empty-state" style="padding:24px"><i class="bi bi-check2-circle"></i><p>${vazio}</p></div>`}
+        </div>
+      </div>`;
 
     document.getElementById('page-content').innerHTML = `
       <div style="margin-bottom:20px">
         <div style="display:flex;gap:12px;flex-wrap:wrap">${painelHtml}</div>
       </div>
-      <div class="card">
-        <div class="card-header"><h3><i class="bi bi-list-task me-2"></i>Demandas</h3></div>
-        <div class="card-body" style="padding:0">
-          ${demandas.length ? `<div class="table-wrapper"><table>
-            <thead><tr>${thSort('numero','Nº')}${thSort('orcamento','Orçamento')}${thSort('2fa','<i class="bi bi-shield-lock" title="Verificação em 2 etapas"></i>')}${thSort('cliente','Cliente')}${thSort('criado','Criado em')}<th>Serviços / Progresso</th>${thSort('total','Total')}${thSort('status','Status')}${thSort('operador','Operador')}${thSort('delegado','Delegado em')}<th>Delegar</th><th>Ações</th></tr></thead>
-            <tbody>${linhasTabela}</tbody>
-          </table></div>` : `<div class="empty-state" style="padding:40px"><i class="bi bi-inbox"></i><p>Nenhuma demanda criada ainda. Aprove um orçamento para gerar a primeira demanda.</p></div>`}
-        </div>
-      </div>`;
+      ${demandas.length
+        ? cardDemandas('card-demandas-a-delegar', 'Demandas a Delegar', 'bi-hourglass-split', '#d97706', listaADelegar, true, 'Nenhuma demanda aguardando delegação.')
+          + cardDemandas('card-demandas-delegadas', 'Demandas Delegadas', 'bi-person-check', '#2563eb', listaDelegadas, false, 'Nenhuma demanda delegada ainda.')
+        : `<div class="card"><div class="card-header"><h3><i class="bi bi-list-task me-2"></i>Demandas</h3></div><div class="card-body" style="padding:0"><div class="empty-state" style="padding:40px"><i class="bi bi-inbox"></i><p>Nenhuma demanda criada ainda. Aprove um orçamento para gerar a primeira demanda.</p></div></div></div>`}`;
   } catch(e) { document.getElementById('page-content').innerHTML = `<div class="empty-state"><i class="bi bi-exclamation-triangle"></i><p>${esc(e.message)}</p></div>`; } finally { hideLoading(); }
 }
 
@@ -23360,6 +23369,13 @@ async function agPreencherPerfil(clienteId) {
 // ---------- Aviso em tempo real (socket do WhatsApp) ----------
 function agOnEvento(d) {
   if (!d) return;
+  // V6.21: resposta do cliente ao lembrete
+  if ((d.tipo === 'cliente_nao_vai' || d.tipo === 'cliente_confirmou') && Array.isArray(d.agendamentos) && d.agendamentos.length) {
+    const desc = d.agendamentos.map(x => `${AG_NOME[x.papel] || 'avaliação'} de ${fmtDate(x.data)} às ${x.hora}`).join(' e ');
+    const nome = d.agendamentos[0].nome || 'O cliente';
+    if (d.tipo === 'cliente_nao_vai') toast(`${nome} respondeu ao lembrete que NÃO poderá comparecer (${desc}). Reagende o cliente.`, 'warning');
+    else toast(`${nome} confirmou presença (${desc}).`, 'success');
+  }
   if (d.tipo === 'desmarcado-profissional') {
     toast(`${d.papel === 'psicologa' ? 'A psicóloga' : 'O instrutor de tiro'}${d.profissional ? ' ' + d.profissional : ''} não poderá atender ${d.nome || 'um cliente'} em ${fmtDate(d.data)} às ${d.hora}. Reagende o cliente.`, 'warning');
   }
@@ -23394,8 +23410,19 @@ async function _agTabelaAgendamentos(aba, filtro) {
   const lista = (r.agendamentos || []).filter(a => !filtro || a.papel === filtro);
   window._agLista = lista;
   if (!lista.length) return `<div class="empty-state" style="padding:30px"><i class="bi bi-calendar"></i><p>${aba === 'anteriores' ? 'Nenhuma avaliação anterior.' : 'Nenhuma avaliação agendada a partir de hoje.'}</p></div>`;
+  // V6.21: lembrete de 1 dia antes e a resposta do cliente
+  const lembreteHtml = a => {
+    if (a.status !== 'ativo') return '';
+    const linha = (cor, ic, txt, tit) => `<div style="font-size:11.5px;color:${cor};margin-top:4px;white-space:nowrap"${tit ? ` title="${esc(tit)}"` : ''}><i class="bi ${ic} me-1"></i>${txt}</div>`;
+    let h = '';
+    if (a.confirmacao === 'confirmado') h += `<div style="margin-top:4px"><span class="badge ag-confirmado" style="background:#dcfce7;color:#166534" title="${esc((a.confirmacaoTexto ? 'Resposta: ' + a.confirmacaoTexto + ' — ' : '') + agFmtTs(a.confirmacaoEm))}"><i class="bi bi-check2-circle me-1"></i>Cliente confirmou</span></div>`;
+    else if (a.confirmacao === 'nao_vai') h += `<div style="margin-top:4px"><span class="badge ag-nao-vai" style="background:#fee2e2;color:#991b1b" title="${esc(agFmtTs(a.confirmacaoEm))}"><i class="bi bi-x-circle me-1"></i>Cliente não poderá ir</span></div>${a.confirmacaoTexto ? `<div style="font-size:11.5px;color:#991b1b;margin-top:2px;max-width:220px">"${esc(a.confirmacaoTexto)}"</div>` : ''}`;
+    if (a.lembreteEm) h += linha('var(--text-muted)', 'bi-bell', `Lembrete enviado ${esc(agFmtTs(a.lembreteEm))}`) + (a.confirmacao ? '' : linha('#92400e', 'bi-hourglass-split', 'Aguardando confirmação'));
+    else if (a.lembreteErro) h += linha('#b45309', 'bi-bell-slash', 'Lembrete não enviado', a.lembreteErro) + `<div style="font-size:11px;color:#b45309;max-width:220px">${esc(a.lembreteErro)}</div>`;
+    return h;
+  };
   const situacao = a => a.status === 'ativo'
-    ? '<span class="badge badge-green">Agendado</span>'
+    ? '<span class="badge badge-green">Agendado</span>' + lembreteHtml(a)
     : a.motivo === 'profissional'
       ? `<span class="badge badge-red" title="${esc(agFmtTs(a.alteradoEm))}">${a.papel === 'psicologa' ? 'Psicóloga' : 'Instrutor'} não poderá atender</span>`
       : `<span class="badge badge-gray" title="${esc(agFmtTs(a.alteradoEm))}">Desmarcado${a.alteradoPor ? ' por ' + esc(a.alteradoPor) : ''}</span>`;
@@ -23550,6 +23577,9 @@ async function agAlterarCelular(usuario) {
 // V6.16: modelo da mensagem enviada ao profissional quando um cliente é agendado (só administradores)
 // V6.18: depois de agendar, pergunta (Sim/Não) se manda a mensagem do agendamento no WhatsApp do cliente.
 // Mostra o número do cadastro, a foto do WhatsApp e a prévia do texto (modelo da aba "Mensagem automática").
+// V6.21: aviso quando o servidor do WhatsApp (VPS) ainda não recebeu a atualização
+const AG_MSG_SERVIDOR_DESATUALIZADO = 'O servidor do WhatsApp está desatualizado: falta instalar a atualização na VPS (git pull e docker compose up -d --build).';
+const agServidorDesatualizado = e => !!e && e.status === 404;
 function agPerguntarAvisoCliente(c, a, papel) {
   return new Promise(resolve => {
     if (!c || !a || !a.id) return resolve(false);
@@ -23585,7 +23615,7 @@ function agPerguntarAvisoCliente(c, a, papel) {
         try { await registrarHistCliente(c.id, 'Aviso de agendamento enviado ao cliente', `${AG_NOME[papel]} em ${agFmtQuando(a)} — WhatsApp ${c.Celular}`); } catch (e) {}
         fechar(true);
       } catch (e) {
-        toast('A mensagem ao cliente não foi enviada: ' + e.message, 'error');
+        toast('A mensagem ao cliente não foi enviada: ' + (agServidorDesatualizado(e) ? AG_MSG_SERVIDOR_DESATUALIZADO : e.message), agServidorDesatualizado(e) ? 'warning' : 'error');
         fechar(false);
       }
     };
@@ -23599,7 +23629,15 @@ function agPerguntarAvisoCliente(c, a, papel) {
     }).catch(() => {});
     waApi(`/agenda/gestao/agendamentos/${a.id}/avisar-cliente`, { method: 'POST', body: JSON.stringify({ telefone: c.Celular, previa: true }) })
       .then(r => { const el = document.getElementById('ag-cli-previa'); if (el && r && r.texto) { el.innerHTML = waFmtTexto(r.texto); el.style.color = ''; } })
-      .catch(() => { const el = document.getElementById('ag-cli-previa'); if (el) el.textContent = '(não foi possível carregar a prévia)'; });
+      .catch(e => {
+        const el = document.getElementById('ag-cli-previa'); if (!el) return;
+        if (agServidorDesatualizado(e)) {
+          // Servidor antigo: não tem como enviar — avisa na própria janela e desliga o "Sim"
+          el.innerHTML = `<span style="color:#92400e"><i class="bi bi-exclamation-triangle me-1"></i>${esc(AG_MSG_SERVIDOR_DESATUALIZADO)}</span>`;
+          el.style.background = '#fef3c7';
+          const b = document.getElementById('ag-cli-sim'); if (b) { b.disabled = true; b.title = 'Indisponível até atualizar o servidor'; }
+        } else el.textContent = '(não foi possível carregar a prévia: ' + e.message + ')';
+      });
   });
 }
 
@@ -23608,6 +23646,8 @@ const AG_TITULO_MODELO = {
   instrutor: '🎯 Para o instrutor — Teste de Tiro',
   cliente_psicologa: '👤 Para o cliente — Avaliação Psicológica',
   cliente_instrutor: '👤 Para o cliente — Teste de Tiro',
+  lembrete_psicologa: '🔔 Lembrete ao cliente (1 dia antes) — Avaliação Psicológica',
+  lembrete_instrutor: '🔔 Lembrete ao cliente (1 dia antes) — Teste de Tiro',
 };
 const AG_MODELOS = Object.keys(AG_TITULO_MODELO);
 async function _agMensagemHtml() {
@@ -23628,10 +23668,24 @@ async function _agMensagemHtml() {
         <div id="ag-previa-${p}" style="background:#d9fdd3;border-radius:8px;padding:10px 12px;font-size:13px;line-height:1.45;white-space:pre-wrap;max-width:460px"></div>
       </div></div>`;
   };
-  setTimeout(() => AG_MODELOS.forEach(agPreviaModelo), 0);
-  return `<p style="font-size:13px;color:var(--text-muted);margin:0 0 10px">Quando alguém agenda um cliente numa vaga, o sistema manda a mensagem no WhatsApp do profissional (celular cadastrado na aba <strong>Acessos</strong>) e pergunta se deseja enviar a mensagem também ao cliente (celular do cadastro). Clique numa palavra entre chaves para colocá-la no texto: ela é trocada pela informação do agendamento.</p>
+  // Só mostra os modelos que o servidor conhece (servidor antigo = sem os do cliente/lembrete)
+  const disponiveis = AG_MODELOS.filter(p => (r.padroes || {})[p] !== undefined);
+  const desatualizado = disponiveis.length < AG_MODELOS.length || !r.lembrete;
+  setTimeout(() => disponiveis.forEach(agPreviaModelo), 0);
+  const lem = r.lembrete || { ativo: true, hora: '09:00' };
+  const blocoLembrete = r.lembrete ? `<div class="form-section" style="margin-bottom:14px;border:1px solid #fcd34d;background:#fffbeb">
+      <div class="form-section-title"><i class="bi bi-bell me-1"></i>Lembrete automático ao cliente (1 dia antes)</div>
+      <div class="form-body" style="display:flex;gap:18px;align-items:center;flex-wrap:wrap;font-size:13px">
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin:0"><input type="checkbox" id="ag-lembrete-ativo" ${lem.ativo ? 'checked' : ''} /> Enviar lembrete</label>
+        <label style="display:flex;align-items:center;gap:6px;margin:0">Horário de envio <input type="time" id="ag-lembrete-hora" value="${esc(lem.hora || '09:00')}" style="width:auto" /></label>
+        <div style="flex-basis:100%;font-size:12px;color:var(--text-muted)">Todo dia, no horário escolhido, o sistema manda o lembrete aos clientes com Avaliação Psicológica ou Teste de Tiro marcados para o dia seguinte (celular do cadastro) e pede a confirmação. Quando o cliente responde <strong>SIM</strong> ou <strong>NÃO</strong>, a resposta aparece na aba <strong>Agendadas</strong>.</div>
+      </div></div>` : '';
+  return `${desatualizado ? `<div style="background:#fef3c7;border:1px solid #fcd34d;color:#92400e;border-radius:8px;padding:10px 12px;font-size:13px;margin-bottom:12px"><i class="bi bi-exclamation-triangle me-1"></i>${esc(AG_MSG_SERVIDOR_DESATUALIZADO)} Até lá, as mensagens ao cliente e o lembrete não aparecem aqui nem são salvos.</div>` : ''}
+    <p style="font-size:13px;color:var(--text-muted);margin:0 0 10px">Quando alguém agenda um cliente numa vaga, o sistema manda a mensagem no WhatsApp do profissional (celular cadastrado na aba <strong>Acessos</strong>) e pergunta se deseja enviar a mensagem também ao cliente (celular do cadastro). Um dia antes, o cliente recebe o lembrete pedindo a confirmação. Clique numa palavra entre chaves para colocá-la no texto: ela é trocada pela informação do agendamento.</p>
     <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:14px">${vars}</div>
-    ${AG_MODELOS.map(bloco).join('')}
+    ${disponiveis.filter(p => !p.startsWith('lembrete_')).map(bloco).join('')}
+    ${blocoLembrete}
+    ${disponiveis.filter(p => p.startsWith('lembrete_')).map(bloco).join('')}
     <div style="display:flex;justify-content:flex-end"><button class="btn btn-primary" onclick="agSalvarModelos()"><i class="bi bi-floppy me-1"></i>Salvar mensagens</button></div>`;
 }
 const AG_EXEMPLO_MODELO = {
@@ -23662,13 +23716,22 @@ function agRestaurarModelo(p) {
 async function agSalvarModelos() {
   const modelos = {};
   AG_MODELOS.forEach(p => { const ta = document.getElementById('ag-modelo-' + p); if (ta) modelos[p] = ta.value; });
-  const ok = await confirmarModal({ titulo: 'Salvar as mensagens?', mensagem: 'Os próximos agendamentos vão usar estes textos nas mensagens enviadas à psicóloga, ao instrutor e ao cliente.', okLabel: 'Salvar', icone: 'bi-chat-text' });
+  const body = { modelos };
+  const chkLem = document.getElementById('ag-lembrete-ativo'), horaLem = document.getElementById('ag-lembrete-hora');
+  if (chkLem && horaLem) {
+    if (!/^\d{2}:\d{2}$/.test(horaLem.value)) { toast('Informe o horário do lembrete.', 'warning'); return; }
+    body.lembrete = { ativo: chkLem.checked, hora: horaLem.value };
+  }
+  const ok = await confirmarModal({ titulo: 'Salvar as mensagens?', mensagem: 'Os próximos agendamentos vão usar estes textos nas mensagens enviadas à psicóloga, ao instrutor e ao cliente (inclusive no lembrete de 1 dia antes).', okLabel: 'Salvar', icone: 'bi-chat-text' });
   if (!ok) return;
   showLoading();
   try {
-    await waApi('/agenda/gestao/config', { method: 'POST', body: JSON.stringify({ modelos }) });
+    const r = await waApi('/agenda/gestao/config', { method: 'POST', body: JSON.stringify(body) });
+    // Servidor antigo ignora os modelos que não conhece: avisa em vez de dizer que salvou
+    const ignorados = Object.keys(modelos).filter(p => !((r && r.padroes) || {})[p]);
     try { await registrarMovimentacao('Mensagem da Agenda', 'Modelo da mensagem de agendamento alterado'); } catch (e) {}
-    toast('Mensagens salvas.', 'success');
+    if (ignorados.length || (body.lembrete && !(r && r.lembrete))) toast('Algumas mensagens não foram salvas. ' + AG_MSG_SERVIDOR_DESATUALIZADO, 'warning');
+    else toast('Mensagens salvas.', 'success');
     renderAvaliacoes();
   } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
