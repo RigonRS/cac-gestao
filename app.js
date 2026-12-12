@@ -20339,14 +20339,23 @@ function tituloCardChave(chave) {
   return nomesItensChecklist().find(n => _chkChave(n) === chave) || chave;
 }
 
-// ---------- Prioridade máxima (1 processo por operador, definida pelos admins) ----------
+// ---------- Prioridade máxima (definida pelos admins) ----------
+// V6.23: cada operador tem 1 cliente prioritário, com 1 ou mais processos desse cliente.
+// Arquivo prioridade_maxima: { "<operador>": { ids: [...], clienteId, definidoPor, em } }
+// (formato antigo { id } continua sendo lido)
+function _prioMaxReg(op) {
+  const r = (window._prioMax || {})[op];
+  if (!r || typeof r !== 'object') return null;
+  const ids = Array.isArray(r.ids) ? r.ids.map(String) : (r.id != null && r.id !== '' ? [String(r.id)] : []);
+  return ids.length ? { ...r, ids } : null;
+}
 function ehPrioridadeMaxima(p) {
   if (!p || !p.Responsavel) return false;
-  const r = (window._prioMax || {})[p.Responsavel];
-  return !!(r && String(r.id) === String(p.id) && !STATUS_FECHADOS.includes(p.Status) && !processoTemProtocolo(p));
+  const r = _prioMaxReg(p.Responsavel);
+  return !!(r && r.ids.includes(String(p.id)) && !STATUS_FECHADOS.includes(p.Status) && !processoTemProtocolo(p));
 }
 function badgePrioridadeMaximaHtml(p) {
-  const r = (window._prioMax || {})[p && p.Responsavel] || {};
+  const r = _prioMaxReg(p && p.Responsavel) || {};
   return `<span class="badge prio-max-badge" style="background:#f59e0b;color:#fff;font-size:11px" title="Prioridade máxima${r.definidoPor ? ' definida por ' + esc(r.definidoPor) : ''}"><i class="bi bi-lightning-charge-fill me-1"></i>Prioridade máxima</span>`;
 }
 async function carregarPrioridadeMaxima() {
@@ -20357,43 +20366,95 @@ async function carregarPrioridadeMaxima() {
 function botaoPrioridadeMaximaHtml(p) {
   if (!isAdminUser() || !p || !p.Responsavel || STATUS_FECHADOS.includes(p.Status) || processoTemProtocolo(p)) return '';
   return ehPrioridadeMaxima(p)
-    ? `<a class="btn btn-outline btn-sm btn-prio-max" style="color:#b45309;border-color:#f59e0b" onclick="removerPrioridadeMaxima('${escJs(p.Responsavel)}')"><i class="bi bi-lightning-charge"></i> Remover prioridade máxima</a>`
+    ? `<a class="btn btn-outline btn-sm btn-prio-max" style="color:#b45309;border-color:#f59e0b" onclick="removerPrioridadeMaxima('${escJs(p.Responsavel)}','${escJs(String(p.id))}')"><i class="bi bi-lightning-charge"></i> Remover prioridade máxima</a>`
     : `<a class="btn btn-outline btn-sm btn-prio-max" style="color:#b45309" onclick="definirPrioridadeMaxima('${escJs(String(p.id))}')"><i class="bi bi-lightning-charge-fill"></i> Prioridade máxima</a>`;
 }
+// Processos que ainda valem como prioridade máxima do operador
+function processosPrioridadeMaxima(processos, op) {
+  const r = _prioMaxReg(op);
+  return r ? processos.filter(x => r.ids.includes(String(x.id)) && x.Responsavel === op && ehPrioridadeMaxima(x)) : [];
+}
+// Grava a prioridade máxima do operador: lista de ids (todos do mesmo cliente). Lista vazia = remove.
+async function _gravarPrioridadeMaxima(op, ids, clienteId) {
+  const arq = await carregarPrioridadeMaxima();
+  if (ids.length) arq[op] = { ids: ids.map(String), clienteId: clienteId != null ? String(clienteId) : null, definidoPor: getCurrentUserName(), em: Date.now() };
+  else delete arq[op];
+  await App.graph._writeFile('prioridade_maxima', arq);
+  window._prioMax = arq;
+  return arq;
+}
+// Botão "Prioridade máxima" (detalhe do processo): mesmo cliente = soma; outro cliente = troca
 async function definirPrioridadeMaxima(id) {
   if (!isAdminUser()) return;
   const processos = await App.getProcessos();
   const p = processos.find(x => String(x.id) === String(id));
   if (!p || !p.Responsavel) { toast('Processo sem operador responsável.', 'warning'); return; }
-  const atual = await carregarPrioridadeMaxima();
-  const ant = atual[p.Responsavel] && processos.find(x => String(x.id) === String(atual[p.Responsavel].id) && ehPrioridadeMaxima(x));
-  const msg = ant && String(ant.id) !== String(p.id)
-    ? `${p.Responsavel} já tem como prioridade máxima: ${ant.TipoProcesso} de ${ant.ClienteNome}. Deseja trocar por ${p.TipoProcesso} de ${p.ClienteNome}?`
-    : `Definir ${p.TipoProcesso} de ${p.ClienteNome} como prioridade máxima de ${p.Responsavel}? Ele passa à frente de todos os outros processos.`;
-  const ok = await confirmarModal({ titulo: 'Prioridade máxima', mensagem: msg, okLabel: 'Definir', okCor: '#d97706', icone: 'bi-lightning-charge-fill' });
+  await carregarPrioridadeMaxima();
+  const atuais = processosPrioridadeMaxima(processos, p.Responsavel).filter(x => String(x.id) !== String(p.id));
+  const mesmoCliente = atuais.length && atuais.every(x => String(x.ClienteId) === String(p.ClienteId));
+  let msg, ids;
+  if (!atuais.length) {
+    msg = `Definir ${p.TipoProcesso} de ${p.ClienteNome} como prioridade máxima de ${p.Responsavel}? Ele passa à frente de todos os outros processos.`;
+    ids = [p.id];
+  } else if (mesmoCliente) {
+    msg = `${p.Responsavel} já tem como prioridade máxima: ${atuais.map(x => x.TipoProcesso).join(', ')} de ${p.ClienteNome}. Deseja incluir também ${p.TipoProcesso}?`;
+    ids = [...atuais.map(x => x.id), p.id];
+  } else {
+    msg = `${p.Responsavel} já tem como prioridade máxima: ${atuais.map(x => x.TipoProcesso).join(', ')} de ${atuais[0].ClienteNome}. A prioridade máxima é de um cliente por operador. Deseja trocar por ${p.TipoProcesso} de ${p.ClienteNome}?`;
+    ids = [p.id];
+  }
+  const ok = await confirmarModal({ titulo: 'Prioridade máxima', mensagem: msg, okLabel: mesmoCliente ? 'Incluir' : 'Definir', okCor: '#d97706', icone: 'bi-lightning-charge-fill' });
   if (!ok) return;
   showLoading();
   try {
-    const arq = await carregarPrioridadeMaxima();
-    arq[p.Responsavel] = { id: String(p.id), definidoPor: getCurrentUserName(), em: Date.now() };
-    await App.graph._writeFile('prioridade_maxima', arq);
-    window._prioMax = arq;
+    await _gravarPrioridadeMaxima(p.Responsavel, ids, p.ClienteId);
     try { await registrarMovimentacao('Prioridade Máxima', `${p.TipoProcesso} — ${p.ClienteNome} (${p.Responsavel})`, p.ClienteId); } catch (e) {}
     toast(`Prioridade máxima de ${p.Responsavel} definida.`, 'success');
   } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
   renderPage();
 }
-async function removerPrioridadeMaxima(operador) {
+// Remove um processo da prioridade máxima (ou todos, se id não vier)
+async function removerPrioridadeMaxima(operador, id) {
   if (!isAdminUser()) return;
-  const ok = await confirmarModal({ titulo: 'Remover prioridade máxima?', mensagem: `O processo de ${operador} volta à ordem normal de prioridade.`, okLabel: 'Remover', okCor: '#dc2626', icone: 'bi-lightning-charge' });
+  const ok = await confirmarModal({ titulo: 'Remover prioridade máxima?', mensagem: id ? 'Este processo volta à ordem normal de prioridade.' : `Os processos de ${operador} voltam à ordem normal de prioridade.`, okLabel: 'Remover', okCor: '#dc2626', icone: 'bi-lightning-charge' });
   if (!ok) return;
   showLoading();
   try {
-    const arq = await carregarPrioridadeMaxima();
-    delete arq[operador];
-    await App.graph._writeFile('prioridade_maxima', arq);
-    window._prioMax = arq;
+    await carregarPrioridadeMaxima();
+    const r = _prioMaxReg(operador);
+    const ids = id && r ? r.ids.filter(x => x !== String(id)) : [];
+    await _gravarPrioridadeMaxima(operador, ids, r && r.clienteId);
     toast('Prioridade máxima removida.', 'success');
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
+  renderPage();
+}
+// Painel (admin vendo um operador): escolhe o cliente e marca os processos dele
+function painelPrioMostrarProcessos(op) {
+  const cid = document.getElementById('painel-prio-cli')?.value || '';
+  const box = document.getElementById('painel-prio-procs');
+  if (!box) return;
+  const lista = ((window._painelPrio && window._painelPrio.lista) || []).filter(x => String(x.ClienteId) === cid);
+  box.innerHTML = lista.map(x => `<label style="display:flex;gap:6px;align-items:center;font-size:12px;cursor:pointer;margin-top:3px"><input type="checkbox" class="painel-prio-proc" value="${esc(String(x.id))}" ${ehPrioridadeMaxima(x) ? 'checked' : ''} /> ${esc(x.TipoProcesso || '')}${infoArmaLocalProcesso(x) ? ` <span style="color:var(--text-muted)">· ${esc(infoArmaLocalProcesso(x))}</span>` : ''} <span class="badge ${statusBadge(x.Status).cls}" style="font-size:10px">${esc(statusBadge(x.Status).txt)}</span></label>`).join('');
+}
+async function salvarPrioridadeMaximaPainel(op) {
+  if (!isAdminUser()) return;
+  const cid = document.getElementById('painel-prio-cli')?.value || '';
+  const ids = [...document.querySelectorAll('.painel-prio-proc:checked')].map(c => c.value);
+  const lista = (window._painelPrio && window._painelPrio.lista) || [];
+  const atuais = processosPrioridadeMaxima(lista, op);
+  if (!ids.length && !atuais.length) { toast('Marque pelo menos um processo.', 'warning'); return; }
+  const outroCliente = ids.length && atuais.length && atuais.some(x => String(x.ClienteId) !== cid);
+  const nomeCli = (lista.find(x => String(x.ClienteId) === cid) || {}).ClienteNome || '';
+  const msg = !ids.length ? `Remover a prioridade máxima de ${op}?`
+    : outroCliente ? `${op} já tem como prioridade máxima processos de ${atuais[0].ClienteNome}. A prioridade máxima é de um cliente por operador. Trocar por ${ids.length} processo(s) de ${nomeCli}?`
+    : `Definir ${ids.length} processo(s) de ${nomeCli} como prioridade máxima de ${op}?`;
+  const ok = await confirmarModal({ titulo: 'Prioridade máxima', mensagem: msg, okLabel: ids.length ? 'Salvar' : 'Remover', okCor: ids.length ? '#d97706' : '#dc2626', icone: 'bi-lightning-charge-fill' });
+  if (!ok) return;
+  showLoading();
+  try {
+    await _gravarPrioridadeMaxima(op, ids, cid);
+    if (ids.length) { try { await registrarMovimentacao('Prioridade Máxima', `${ids.length} processo(s) — ${nomeCli} (${op})`, cid); } catch (e) {} }
+    toast(ids.length ? `Prioridade máxima de ${op} salva.` : 'Prioridade máxima removida.', 'success');
   } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
   renderPage();
 }
@@ -20480,6 +20541,79 @@ function _linkProc(p, txt) { return `<a style="cursor:pointer;color:var(--accent
 function _linkCli(cid, nome) { return `<a style="cursor:pointer;font-weight:600;color:var(--text)" onclick="fecharJanelasPainel();navigate('clientes/perfil',{id:'${escJs(String(cid))}'})">${esc(nome || '—')}</a>`; }
 function fecharJanelasPainel() { ['modal-assist-proc', 'modal-assist-ger', 'modal-painel-status'].forEach(id => document.getElementById(id)?.remove()); }
 
+// ---------- V6.23: informações extras ao lado do cliente nos cards ----------
+// Declaração de Filiação / Habitualidade -> clube do cliente
+// Avaliação Psicológica / Teste de Tiro -> validade do perfil e avaliação agendada (agenda do gateway)
+function _painelExtras() { return window._painelExtras || (window._painelExtras = { clientes: new Map(), clubes: new Map(), agend: null, agendEm: 0 }); }
+async function carregarExtrasPainel() {
+  const ex = _painelExtras();
+  try {
+    const [clientes, clubes] = await Promise.all([App.getClientes().catch(() => []), App.getClubes().catch(() => [])]);
+    ex.clientes = new Map((Array.isArray(clientes) ? clientes : []).map(c => [String(c.id), c]));
+    ex.clubes = new Map((Array.isArray(clubes) ? clubes : []).map(c => [String(c.id), c]));
+  } catch (e) {}
+  return ex;
+}
+async function carregarAgendamentosPainel() {
+  const ex = _painelExtras();
+  if (!agDisponivel()) { ex.agend = new Map(); return ex.agend; }
+  if (ex.agend && Date.now() - ex.agendEm < 120000) return ex.agend;
+  try {
+    const r = await waApi('/agenda/gestao/agendamentos?periodo=proximos');
+    const m = new Map();
+    (r.agendamentos || []).filter(a => a.status === 'ativo' && a.clienteId).forEach(a => {
+      const k = String(a.clienteId) + '|' + a.papel;
+      if (!m.has(k)) m.set(k, []);
+      m.get(k).push(a);
+    });
+    m.forEach(l => l.sort((x, y) => (x.data + ' ' + x.hora).localeCompare(y.data + ' ' + y.hora)));
+    ex.agend = m; ex.agendEm = Date.now();
+  } catch (e) { ex.agend = ex.agend || new Map(); }
+  return ex.agend;
+}
+function _tipoExtraCard(card) {
+  if (!card || card.tipo !== 'terceiros') return '';
+  if (/filiacao|habitualidade/.test(card.chave)) return 'clube';
+  if (/psicolog/.test(card.chave)) return 'psicologa';
+  if (/teste de tiro/.test(card.chave)) return 'instrutor';
+  return '';
+}
+function nomeClubeCliente(c) {
+  if (!c) return '';
+  const cl = c.ClubeId ? _painelExtras().clubes.get(String(c.ClubeId)) : null;
+  return (cl && cl.Title) || c.ClubeNome || c.NomeClubeAtiro || '';
+}
+const _chipExtra = (cor, fundo, ic, txt, cls, tit) => `<span class="painel-extra ${cls || ''}" style="display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:600;color:${cor};background:${fundo};border-radius:10px;padding:1px 8px;margin-left:6px;white-space:nowrap"${tit ? ` title="${esc(tit)}"` : ''}><i class="bi ${ic}"></i>${txt}</span>`;
+function _chipValidade(rotulo, iso) {
+  const vale = iso >= hojeISO();
+  return _chipExtra(vale ? '#166534' : '#991b1b', vale ? '#dcfce7' : '#fee2e2', vale ? 'bi-patch-check' : 'bi-exclamation-circle',
+    `${rotulo ? esc(rotulo) + ': ' : ''}${vale ? 'válida até' : 'venceu em'} ${fmtDate(iso)}`, 'painel-validade', 'Validade registrada no perfil do cliente');
+}
+// Conteúdo da vaga agendada (preenchido quando a agenda responde)
+function _agSlotConteudo(cid, papel) {
+  const ag = _painelExtras().agend;
+  if (!ag) return '';
+  return (ag.get(String(cid) + '|' + papel) || []).map(a => _chipExtra('#92400e', '#fef3c7', 'bi-calendar-check',
+    `${papel === 'psicologa' ? 'Agendada' : 'Agendado'} ${esc(agFmtQuando(a))}${papel === 'instrutor' && (a.armas || []).length ? ' (' + esc(a.armas.join(', ')) + ')' : ''}`, 'painel-agendado')).join('');
+}
+function preencherAgendamentosPainel() {
+  document.querySelectorAll('.painel-ag-slot').forEach(el => { el.innerHTML = _agSlotConteudo(el.dataset.cli, el.dataset.papel); });
+}
+function extraClienteCardHtml(card, cid) {
+  const tipo = _tipoExtraCard(card);
+  if (!tipo) return '';
+  const c = _painelExtras().clientes.get(String(cid));
+  if (tipo === 'clube') {
+    const nome = nomeClubeCliente(c);
+    return nome ? _chipExtra('#5b21b6', '#ede9fe', 'bi-building', esc(nome), 'painel-clube', 'Clube de tiro do cliente')
+      : _chipExtra('#6b7280', '#f3f4f6', 'bi-building', 'sem clube no cadastro', 'painel-clube painel-sem-clube');
+  }
+  let h = '';
+  if (tipo === 'psicologa') { const v = agPsiValidade(c); if (v) h += _chipValidade('', v); }
+  else testesTiroDoCliente(c || {}).filter(t => t.data).forEach(t => { h += _chipValidade(t.tipo || 'Teste', normISO(t.data).slice(0, 10)); });
+  return h + `<span class="painel-ag-slot" data-cli="${esc(String(cid))}" data-papel="${tipo}">${_agSlotConteudo(cid, tipo)}</span>`;
+}
+
 // Corpo (linhas de clientes) de um card de cobrança
 function corpoCardCobrancaHtml(card, opts) {
   opts = opts || {};
@@ -20496,7 +20630,7 @@ function corpoCardCobrancaHtml(card, opts) {
       : `<div style="font-size:12px;color:var(--text-muted);margin-top:2px">${c.processos.map(p => _linkProc(p)).join(' · ')}</div>`;
     return `<div class="painel-cli-linha" style="display:flex;gap:10px;align-items:flex-start;padding:7px 14px;border-bottom:1px solid var(--border)${ehMax ? ';background:#fffbeb' : ''}">
       ${opts.checkbox ? `<label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--text-muted);white-space:nowrap;cursor:pointer;margin-top:2px" title="Marque quando já tiver pedido (vale só hoje)"><input type="checkbox" class="chk-solicitado" data-chave="${esc(chk)}" ${marcados[chk] ? 'checked' : ''} onchange="marcarSolicitado(this.dataset.chave,this.checked)" /> Já solicitado</label>` : ''}
-      <div style="min-width:0;flex:1">${_linkCli(c.clienteId, c.nome)}${ehMax ? ' ' + badgePrioridadeMaximaHtml((card.tipo === 'pessoal' ? c.itens.map(x => x.p) : c.processos).find(ehPrioridadeMaxima)) : ''}${detalhe}</div>
+      <div style="min-width:0;flex:1">${_linkCli(c.clienteId, c.nome)}${extraClienteCardHtml(card, c.clienteId)}${ehMax ? ' ' + badgePrioridadeMaximaHtml((card.tipo === 'pessoal' ? c.itens.map(x => x.p) : c.processos).find(ehPrioridadeMaxima)) : ''}${detalhe}</div>
     </div>`;
   }).join('');
 }
@@ -20513,7 +20647,7 @@ function _iconeCard(card) {
 async function renderPainelGerencial() {
   document.getElementById('page-title').textContent = 'Painel Gerencial';
   const el = document.getElementById('page-content');
-  const [processos] = await Promise.all([App.getProcessos(), carregarPrioridadeMaxima()]);
+  const [processos] = await Promise.all([App.getProcessos(), carregarPrioridadeMaxima(), carregarExtrasPainel()]);
   const cfg = painelConfig();
   const admin = isAdminUser();
   const op = painelOperadorEscolhido();
@@ -20532,7 +20666,8 @@ async function renderPainelGerencial() {
         <span class="badge ${statusBadge(p.Status).cls}">${esc(statusBadge(p.Status).txt)}</span></div>`).join('')
       : '<div style="color:var(--text-muted);font-size:13px">Nenhum processo a protocolar.</div>';
   } else if (fila.length) {
-    const p = fila[0], pend = itensPendentesChecklist(p), r = (window._prioMax || {})[p.Responsavel] || {};
+    const p = fila[0], pend = itensPendentesChecklist(p), r = _prioMaxReg(p.Responsavel) || {};
+    const outrosMax = ehPrioridadeMaxima(p) ? fila.slice(1).filter(x => ehPrioridadeMaxima(x) && x.Responsavel === p.Responsavel) : [];
     topoHtml = `<div id="painel-top-processo" ${ehPrioridadeMaxima(p) ? 'class="painel-top-max"' : ''}>
       ${ehPrioridadeMaxima(p) ? `<div style="background:#f59e0b;color:#fff;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:700;margin-bottom:8px"><i class="bi bi-lightning-charge-fill me-1"></i>Prioridade máxima${r.definidoPor ? ' — definida por ' + esc(r.definidoPor) : ''}</div>` : ''}
       <div style="font-size:16px;font-weight:700">${_linkProc(p)}</div>
@@ -20540,17 +20675,24 @@ async function renderPainelGerencial() {
       <div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap"><span class="badge ${statusBadge(p.Status).cls}">${esc(statusBadge(p.Status).txt)}</span>${admin ? `<span class="badge badge-blue">${esc(p.Responsavel || '')}</span>` : ''}<span style="font-size:12px;color:var(--text-muted)">${_plDiasTxt(diasNoStatus(p))} neste status</span></div>
       ${pend.length ? `<div style="font-size:12px;color:#374151;margin-top:8px"><strong>Falta no checklist:</strong> ${pend.map(i => esc(i.nome)).join(', ')}</div>` : '<div style="font-size:12px;color:var(--success);margin-top:8px"><i class="bi bi-check-circle-fill me-1"></i>Checklist completo</div>'}
       <button class="btn btn-primary btn-sm" style="margin-top:10px" onclick="navigate('processos/detalhe',{id:'${escJs(String(p.id))}'})"><i class="bi bi-box-arrow-up-right me-1"></i>Abrir processo</button>
+      ${outrosMax.length ? `<div id="painel-top-outros" style="margin-top:10px;padding-top:8px;border-top:1px dashed #fcd34d;font-size:12px"><strong style="color:#b45309"><i class="bi bi-lightning-charge-fill me-1"></i>Também com prioridade máxima:</strong> ${outrosMax.map(x => `${_linkProc(x)}${infoArmaLocalProcesso(x) ? ` <span style="color:var(--text-muted)">(${esc(infoArmaLocalProcesso(x))})</span>` : ''}`).join(' · ')}</div>` : ''}
     </div>`;
   } else topoHtml = '<div style="color:var(--text-muted);font-size:13px"><i class="bi bi-check2-circle me-1"></i>Nenhum processo a protocolar. Tudo em dia!</div>';
 
-  // Admin vendo um operador: escolher a prioridade máxima dele
+  // Admin vendo um operador: escolher a prioridade máxima dele (1 cliente, 1 ou mais processos)
   const prioAdminHtml = (admin && op) ? (() => {
     const lista = ordenarPorPrioridade(processos.filter(x => x.Responsavel === op && processoAProtocolar(x)));
-    const atual = lista.find(ehPrioridadeMaxima);
-    return `<div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border);font-size:12px">
-      <div style="font-weight:600;margin-bottom:4px"><i class="bi bi-lightning-charge-fill me-1" style="color:#d97706"></i>Prioridade máxima de ${esc(op)}: ${atual ? `${esc(atual.TipoProcesso)} — ${esc(atual.ClienteNome || '')} <a style="color:#dc2626;cursor:pointer" onclick="removerPrioridadeMaxima('${escJs(op)}')">(remover)</a>` : '<span style="color:var(--text-muted)">nenhuma</span>'}</div>
-      ${lista.length ? `<div style="display:flex;gap:6px"><select id="painel-prio-sel" style="flex:1;font-size:12px">${lista.map(x => `<option value="${esc(String(x.id))}">${esc(x.ClienteNome || '')} — ${esc(x.TipoProcesso || '')}</option>`).join('')}</select>
-      <button class="btn btn-outline btn-sm" onclick="definirPrioridadeMaxima(document.getElementById('painel-prio-sel').value)">Definir</button></div>` : ''}
+    const atuais = lista.filter(ehPrioridadeMaxima);
+    window._painelPrio = { op, lista };
+    const clientes = [];
+    lista.forEach(x => { if (!clientes.some(c => c.id === String(x.ClienteId))) clientes.push({ id: String(x.ClienteId), nome: x.ClienteNome || '—', n: lista.filter(y => String(y.ClienteId) === String(x.ClienteId)).length }); });
+    const cliSel = atuais.length ? String(atuais[0].ClienteId) : (clientes[0] && clientes[0].id);
+    return `<div id="painel-prio-admin" style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border);font-size:12px">
+      <div style="font-weight:600;margin-bottom:4px"><i class="bi bi-lightning-charge-fill me-1" style="color:#d97706"></i>Prioridade máxima de ${esc(op)}: ${atuais.length ? `${esc(atuais[0].ClienteNome || '')} — ${atuais.map(x => esc(x.TipoProcesso)).join(', ')} <a style="color:#dc2626;cursor:pointer" onclick="removerPrioridadeMaxima('${escJs(op)}')">(remover)</a>` : '<span style="color:var(--text-muted)">nenhuma</span>'}</div>
+      ${clientes.length ? `<div style="display:flex;gap:6px;align-items:center"><select id="painel-prio-cli" style="flex:1;font-size:12px" onchange="painelPrioMostrarProcessos('${escJs(op)}')">${clientes.map(c => `<option value="${esc(c.id)}" ${c.id === cliSel ? 'selected' : ''}>${esc(c.nome)}${c.n > 1 ? ` (${c.n} processos)` : ''}</option>`).join('')}</select>
+      <button class="btn btn-outline btn-sm" id="painel-prio-salvar" onclick="salvarPrioridadeMaximaPainel('${escJs(op)}')">Salvar</button></div>
+      <div id="painel-prio-procs" style="margin-top:4px"></div>
+      <div style="color:var(--text-muted);font-size:11px;margin-top:4px">Um cliente por operador; marque um ou mais processos desse cliente.</div>` : ''}
     </div>`;
   })() : '';
 
@@ -20587,6 +20729,8 @@ async function renderPainelGerencial() {
     <h3 style="font-size:15px;margin:0 0 4px"><i class="bi bi-megaphone me-2"></i>Documentos para cobrar</h3>
     <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">Itens do checklist que faltam nos processos em ${cfg.statusCobranca.map(esc).join(', ')} (sem protocolo). Clientes na ordem de prioridade.</p>
     <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:14px" id="painel-cards">${cardsHtml}</div>`;
+  if (admin && op) painelPrioMostrarProcessos(op);
+  if (cards.some(c => /psicolog|teste de tiro/.test(c.chave))) carregarAgendamentosPainel().then(preencherAgendamentosPainel).catch(() => {});
 }
 
 // Lista dos processos de um status (ao clicar na contagem)
@@ -20612,6 +20756,8 @@ async function abrirAssistenteProcessos() {
   let cards = (window._painelDados && window._painelDados.cards);
   if (!cards) { const processos = await App.getProcessos(); cards = montarCardsCobranca(processosDoEscopo(processos, painelOperadorEscolhido()), painelConfig()); }
   cards = cards.filter(c => c.clientes.length);
+  if (!_painelExtras().clientes.size) await carregarExtrasPainel();
+  if (cards.some(c => /psicolog|teste de tiro/.test(c.chave))) carregarAgendamentosPainel().then(preencherAgendamentosPainel).catch(() => {});
   document.getElementById('modal-assist-proc')?.remove();
   const m = document.createElement('div');
   m.id = 'modal-assist-proc';
