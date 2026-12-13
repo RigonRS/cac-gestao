@@ -438,3 +438,7 @@ select { cursor: pointer; }
   width: 34px; height: 34px; font-size: 12px;
   background: #c2410c; border: 2px solid #fff; box-shadow: 0 0 0 1px #fdba74;
 }
+
+/* V6.24: avatar do cliente e do intermediador 2x maior no perfil */
+.profile-header .profile-avatar { width: 104px; height: 104px; font-size: 38px; }
+.profile-header .profile-avatar.perfil-avatar-int { width: 68px; height: 68px; font-size: 24px; border-width: 3px; }

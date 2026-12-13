@@ -78,7 +78,7 @@ const CHECKLIST_RENOVACAO_CRAF = [
   'Avaliação Psicológica',
   'Anexo C',
   'Declaração de Filiação',
-  'Habitualidade'
+  'Declaração de Habitualidade'
 ];
 
 const CHECKLIST_RENOVACAO_CRAF_SINARM = [
