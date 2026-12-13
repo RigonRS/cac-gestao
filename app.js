@@ -1108,11 +1108,11 @@ function taxaGRUProcesso(p) {
   const t = p && p.TipoProcesso;
   return (t in TAXA_GRU_REAL) ? TAXA_GRU_REAL[t] * qtdItensProcesso(p) : taxaDoProcesso(p);
 }
-// Checklist da renovação conforme o acervo das armas: Caçador tem "CTF + SIMAF" (e não "Habitualidade"); Atirador, o contrário.
+// Checklist da renovação conforme o acervo das armas: Caçador tem "CTF + SIMAF" (e não "Declaração de Habitualidade"); Atirador, o contrário.
 function checklistRenovacaoCRAF(tipo, acervos) {
   const itens = getChecklist(tipo).filter(n => !/^ctf\s*\+\s*simaf$/i.test(n.trim()) && !/habitualidade/i.test(n));
   if ((acervos || []).includes('Caçador')) itens.push('CTF + SIMAF');
-  if ((acervos || []).includes('Atirador')) itens.push('Habitualidade');
+  if ((acervos || []).includes('Atirador')) itens.push('Declaração de Habitualidade');
   return itens.map(nome => ({ nome, concluido: false, observacao: '' }));
 }
 function _itensChecklistForm(tipo, subTipo) {
@@ -1193,8 +1193,12 @@ const MENSAGENS_WHATSAPP_CONFIG = [
     padrao: 'Olá, {nome}! Informamos que seu processo de *{tipo}* foi Deferido. Isso significa que o processo está pronto, e se houver emissão de documentação, favor informar se deseja retirá-la de forma física em nosso escritório ou se deseja ter acesso de forma digital em nosso portal exclusivo para os clientes. Para qualquer dúvida, favor entrar em contato conosco, atenciosamente *P&R Despachante Belico*.' },
   { chave: 'statusGenerico', label: 'Status: Outros (genérico)', placeholders: ['nome','tipo','protocolo','status','escritorio'],
     padrao: 'Olá, {nome}! Informamos que seu processo de *{tipo}* (Protocolo: {protocolo}) teve seu status atualizado para: *{status}*.\n\nEm caso de dúvidas, entre em contato conosco.\n\n{escritorio}' },
+  { chave: 'statusSemAlteracao', label: 'Status: sem alteração desde o último aviso', placeholders: ['nome','tipo','protocolo','status','escritorio'],
+    padrao: 'Olá, {nome}! Informamos que seu processo de *{tipo}* (Protocolo: {protocolo}) permanece com o status: *{status}*. Assim que houver qualquer alteração, avisaremos você.\n\nEm caso de dúvidas, entre em contato conosco.\n\n{escritorio}' },
   { chave: 'solicitarDeclaracao', label: 'Solicitar Declaração ao Clube', placeholders: ['declaracao','nome','cpf'],
     padrao: 'Solicito por gentileza a Declaração de {declaracao} do {nome}, {cpf}' },
+  { chave: 'solicitarDeclaracaoLista', label: 'Solicitar Declarações ao Clube (lista do Painel Gerencial)', placeholders: ['declaracao','clube','lista','qtd'],
+    padrao: 'Olá! Solicito por gentileza a Declaração de {declaracao} dos seguintes associados ({qtd}):\n\n{lista}\n\nAgradeço desde já!' },
   { chave: 'documentoVencendo', label: 'Aviso de Documento/Validade Vencendo', placeholders: ['cliente','documento','prazo'],
     padrao: 'Olá {cliente}, Verificamos no sistema que o seu {documento} está vencendo em {prazo}, deseja iniciar o processo de renovação do mesmo?' },
   { chave: 'pagamentoPendente', label: 'Aviso de Pagamento em Aberto', placeholders: ['cliente','valor'],
@@ -6074,6 +6078,69 @@ async function salvarProcesso(e) {
   } catch(e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
 
+// V6.24: troca uma vez o item "Habitualidade" por "Declaração de Habitualidade" no checklist dos processos
+async function migrarHabitualidadeProcessos() {
+  if (!isAdminUser()) return;
+  try {
+    const mig = await App.graph._readFile('migracoes').catch(() => ({}));
+    const reg = (mig && !Array.isArray(mig) && typeof mig === 'object') ? mig : {};
+    if (reg.habitualidade) return;
+    const procs = await App.graph._readFile(CONFIG.listas.processos);
+    if (!Array.isArray(procs)) return;
+    let n = 0;
+    procs.forEach(p => {
+      let ck; try { ck = JSON.parse(p.ChecklistJSON || '[]'); } catch (e) { return; }
+      if (!Array.isArray(ck) || !ck.some(i => i && /^\s*habitualidade\s*$/i.test(String(i.nome || '')))) return;
+      const canon = ck.find(i => i && i.nome === 'Declaração de Habitualidade');
+      const novo = [];
+      ck.forEach(i => {
+        if (i && /^\s*habitualidade\s*$/i.test(String(i.nome || ''))) {
+          if (canon) { canon.concluido = !!(canon.concluido || i.concluido); if (!canon.observacao && i.observacao) canon.observacao = i.observacao; return; }
+          novo.push({ ...i, nome: 'Declaração de Habitualidade' });
+        } else novo.push(i);
+      });
+      p.ChecklistJSON = JSON.stringify(novo); n++;
+    });
+    if (n) { await App.graph._writeFile(CONFIG.listas.processos, procs); App.invalidateCache('processos'); }
+    reg.habitualidade = { em: Date.now(), por: getCurrentUserName(), processos: n };
+    await App.graph._writeFile('migracoes', reg);
+  } catch (e) { console.error('migrarHabitualidadeProcessos:', e); }
+}
+
+// V6.24: tipos que não abrem processo pela demanda (o SIMAF é renovado na página do cliente;
+// na demanda só se informa que foi renovado)
+const TIPOS_SEM_PROCESSO_DEMANDA = ['SIMAF Adicional'];
+// Quantas unidades do item da demanda já foram feitas (processos abertos + renovações informadas)
+function criadosItemDemanda(d, item, processos) {
+  const abertos = (processos || []).filter(p => p.demandaId && String(p.demandaId) === String(d && d.id) && p.TipoProcesso === item.tipo).reduce((n, p) => n + qtdItensProcesso(p), 0);
+  return abertos + (Array.isArray(item && item.renovados) ? item.renovados.length : 0);
+}
+async function informarRenovacaoDemanda(demandaId, itemIdx) {
+  const lista = window._controleDemandasLista || [];
+  const d0 = lista.find(x => String(x.id) === String(demandaId));
+  const it0 = d0 && (d0.itens || [])[itemIdx];
+  const ok = await confirmarModal({ titulo: 'SIMAF renovado?', mensagem: `Confirmar que o ${it0 ? it0.tipo : 'SIMAF Adicional'} de ${d0 ? d0.clienteNome || 'cliente' : 'cliente'} já foi renovado na página do cliente? Não é aberto processo: só fica registrado nesta demanda.`, okLabel: 'Sim, foi renovado', icone: 'bi-check2-circle' });
+  if (!ok) return;
+  showLoading();
+  try {
+    const raw = await App.graph._readFile('demandas').catch(() => []);
+    const arr = Array.isArray(raw) ? raw : [];
+    const idx = arr.findIndex(x => String(x.id) === String(demandaId));
+    if (idx < 0) throw new Error('Demanda não encontrada.');
+    const d = arr[idx];
+    const item = (d.itens || [])[itemIdx];
+    if (!item) throw new Error('Item da demanda não encontrado.');
+    const feitos = criadosItemDemanda(d, item, await App.getProcessos());
+    if (feitos >= (Number(item.qtd) || 0)) { toast('Este item já está concluído.', 'info'); return; }
+    item.renovados = (Array.isArray(item.renovados) ? item.renovados : []).concat({ data: hojeISO(), em: Date.now(), usuario: getCurrentUserName() });
+    await App.graph._writeFile('demandas', arr);
+    try { await registrarMovimentacao('Demanda', `${item.tipo} informado como renovado — ${d.clienteNome || ''} (demanda ${d.numero || ''})`, d.clienteId); } catch (e) {}
+    toast(`${item.tipo} registrado como renovado.`, 'success');
+    await verificarConclusaoDemanda(demandaId);
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
+  await renderMinhasDemandas();
+}
+
 async function verificarConclusaoDemanda(demandaId) {
   try {
     const [demandasRaw, todosProcessos] = await Promise.all([
@@ -6087,7 +6154,7 @@ async function verificarConclusaoDemanda(demandaId) {
     if (demanda.status === 'Concluída') return;
     const vinculados = todosProcessos.filter(p => p.demandaId && String(p.demandaId) === String(demandaId));
     const concluida = (demanda.itens || []).every(item => {
-      const criados = vinculados.filter(p => p.TipoProcesso === item.tipo).reduce((n, p) => n + qtdItensProcesso(p), 0);
+      const criados = criadosItemDemanda(demanda, item, vinculados);
       return criados >= item.qtd;
     });
     if (concluida) {
@@ -6114,7 +6181,7 @@ async function verificarReaberturaDemanda(demandaId) {
     const demanda = arr[idx];
     if (demanda.status !== 'Concluída') return;
     const vinculados = todosProcessos.filter(p => p.demandaId && String(p.demandaId) === String(demandaId));
-    const incompleta = (demanda.itens || []).some(item => vinculados.filter(p => p.TipoProcesso === item.tipo).reduce((n, p) => n + qtdItensProcesso(p), 0) < item.qtd);
+    const incompleta = (demanda.itens || []).some(item => criadosItemDemanda(demanda, item, vinculados) < item.qtd);
     if (incompleta) {
       arr[idx] = { ...demanda, status: 'Aberta' };
       await App.graph._writeFile('demandas', arr);
@@ -9022,6 +9089,27 @@ const STATUS_BLOQUEIO_WHATSAPP = [
   'Aguardando Pagamento GRU','Desistência Cliente','Aguardando Assinatura','Indeferido'
 ];
 
+// V6.24: abre a conversa no WhatsApp do sistema já com a mensagem digitada (quem não tem
+// acesso à central do WhatsApp continua usando o wa.me).
+function usaCentralWhats() { return !!(CONFIG.waGatewayUrl && isExtrasUser()); }
+function abrirWhatsComTexto(celular, texto) {
+  const dig = String(celular || '').replace(/\D/g, '');
+  if (dig.length < 8) { toast('Número de WhatsApp inválido.', 'warning'); return false; }
+  if (usaCentralWhats()) {
+    fecharJanelasPainel();
+    window._waAbrirPendente = { phone: dig, texto: texto || '' };
+    navigate('whatsapp');
+  } else {
+    const num = (dig.startsWith('55') && dig.length >= 12) ? dig : '55' + dig;
+    window.open(`https://wa.me/${num}?text=${encodeURIComponent(texto || '')}`, '_blank');
+  }
+  return true;
+}
+// Status do último aviso enviado ao cliente (gravado no processo ao clicar em "Avisar Cliente")
+function statusSemAlteracaoDesdeAviso(p) {
+  const u = p && p.UltimoAvisoWhats;
+  return !!(u && typeof u === 'object' && u.status && u.status === p.Status);
+}
 async function abrirWhatsApp(processoId) {
   const p = window._processoDetalhe;
   if (!p) return;
@@ -9036,8 +9124,12 @@ async function abrirWhatsApp(processoId) {
 
   const nome  = cliente.Title || '';
   const tipo  = p.TipoProcesso || '';
+  const protocolo = p.NumeroProtocolo || 'N/A';
   let msg;
-  if (status === 'Pronto para Análise') {
+  if (status !== 'Deferido' && statusSemAlteracaoDesdeAviso(p)) {
+    // V6.24: o status é o mesmo do último aviso -> informa que permanece igual
+    msg = msgWhatsApp('statusSemAlteracao', { nome, tipo, protocolo, status, escritorio: CONFIG.nomeEscritorio });
+  } else if (status === 'Pronto para Análise') {
     msg = msgWhatsApp('statusProntoAnalise', { nome, tipo, status });
   } else if (status === 'Em análise') {
     msg = msgWhatsApp('statusEmAnalise', { nome, tipo, status });
@@ -9046,9 +9138,16 @@ async function abrirWhatsApp(processoId) {
   } else if (status === 'Deferido') {
     msg = msgWhatsApp('statusDeferido', { nome, tipo });
   } else {
-    msg = msgWhatsApp('statusGenerico', { nome, tipo, protocolo: p.NumeroProtocolo || 'N/A', status, escritorio: CONFIG.nomeEscritorio });
+    msg = msgWhatsApp('statusGenerico', { nome, tipo, protocolo, status, escritorio: CONFIG.nomeEscritorio });
   }
-  window.open(`https://wa.me/55${celular}?text=${encodeURIComponent(msg)}`, '_blank');
+  // Guarda qual status foi avisado (para o próximo aviso saber se mudou)
+  const aviso = { status, em: Date.now(), por: getCurrentUserName() };
+  try {
+    await App.graph.updateItem(CONFIG.listas.processos, p.id, { UltimoAvisoWhats: aviso });
+    p.UltimoAvisoWhats = aviso;
+    App.invalidateCache('processos');
+  } catch (e) { console.error('abrirWhatsApp (registro do aviso):', e); }
+  abrirWhatsComTexto(celular, msg);
 }
 
 async function renovarSIMAF(clienteId, simafIndex) {
@@ -10785,7 +10884,9 @@ async function renderPagamentosExtras() {
     const totalAvulsos = meusAvulsos.reduce((s, a) => s + (Number(a.valor)||0), 0);
     const totalExtra = totalProcessos + totalAvulsos;
 
+    const nLinhasExtras = meusDeferidos.length + meusAvulsos.length;
     return `<div class="card-body" style="padding:0">
+      <div class="extras-lista" data-resp="${esc(responsavel)}" style="${nLinhasExtras > 5 ? 'max-height:420px;overflow-y:auto' : ''}">
       ${meusDeferidos.map(p => {
         const valor = Number(p.ValorProcesso) || 0;
         const taxa = taxaDoProcesso(p);
@@ -10848,6 +10949,8 @@ async function renderPagamentosExtras() {
           </div>
         </div>`;
       }).join('')}
+      </div>
+      ${nLinhasExtras > 5 ? `<div style="text-align:center;padding:6px;border-top:1px solid var(--border)"><button class="btn btn-ghost btn-sm extras-expandir" data-resp="${esc(responsavel)}" onclick="alternarListaExtras(this.dataset.resp)"><i class="bi bi-chevron-down me-1"></i>Mostrar todos (${nLinhasExtras})</button></div>` : ''}
       <div style="padding:12px 16px;background:#f0fdf4;border-top:2px solid var(--success)">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
           <span style="font-size:13px;font-weight:600;color:#166534">Total de Extras — ${esc(mesLabel(filtroMes))}</span>
@@ -10897,6 +11000,28 @@ async function renderPagamentosExtras() {
     <div style="display:grid;grid-template-columns:${colTemplate};gap:20px">
       ${cards}
     </div>`;
+  ajustarListasExtras();
+}
+// V6.24: cada quadro mostra 5 extras (o resto com barra de rolagem); o botão mostra todos
+function ajustarListasExtras() {
+  const abertos = window._extrasExpandidos || {};
+  document.querySelectorAll('.extras-lista').forEach(box => {
+    const resp = box.dataset.resp;
+    const linhas = [...box.children];
+    const btn = [...document.querySelectorAll('.extras-expandir')].find(b => b.dataset.resp === resp);
+    if (linhas.length <= 5) { box.style.maxHeight = ''; box.style.overflowY = ''; return; }
+    if (abertos[resp]) { box.style.maxHeight = ''; box.style.overflowY = ''; }
+    else {
+      const h = linhas.slice(0, 5).reduce((t, l) => t + l.offsetHeight, 0);
+      box.style.maxHeight = (h > 0 ? h : 420) + 'px'; box.style.overflowY = 'auto';
+    }
+    if (btn) btn.innerHTML = abertos[resp] ? '<i class="bi bi-chevron-up me-1"></i>Mostrar só 5' : `<i class="bi bi-chevron-down me-1"></i>Mostrar todos (${linhas.length})`;
+  });
+}
+function alternarListaExtras(resp) {
+  window._extrasExpandidos = window._extrasExpandidos || {};
+  window._extrasExpandidos[resp] = !window._extrasExpandidos[resp];
+  ajustarListasExtras();
 }
 
 // ---- Modal: ver/editar o cálculo do extra de um processo ----
@@ -12613,8 +12738,15 @@ async function salvarConfigChecklists() {
 }
 
 // Aplica os checklists personalizados sobre o objeto CHECKLISTS em memória.
+// V6.24: troca o item antigo "Habitualidade" por "Declaração de Habitualidade" (sem repetir)
+function _renomearHabitualidade(v) {
+  if (Array.isArray(v)) { const out = []; v.forEach(n => { const c = typeof n === 'string' ? nomeCanonicoItemChk(n) : n; if (!out.includes(c)) out.push(c); }); return out; }
+  if (v && typeof v === 'object') { const o = {}; Object.keys(v).forEach(k => { o[k] = _renomearHabitualidade(v[k]); }); return o; }
+  return v;
+}
 function aplicarOverrideChecklists(cfg) {
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return;
+  cfg = _renomearHabitualidade(cfg);
   Object.keys(cfg).forEach(tipo => {
     const salvo  = cfg[tipo];
     const padrao = CHECKLISTS_DEFAULT[tipo];
@@ -14920,10 +15052,10 @@ async function abrirOperadoresOnline(ev) {
     const fmtUlt = (t) => t ? new Date(t).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
     const el = document.getElementById('menu-operadores-lista');
     if (el) el.innerHTML = (r.operadores || []).map(o => `
-      <div style="display:flex;align-items:center;gap:8px;padding:6px 0" title="${o.online ? 'Logado agora' : (o.ultimo ? 'Visto por último em ' + fmtUlt(o.ultimo) : 'Não logado')}">
+      <div class="op-linha" style="display:flex;align-items:center;gap:8px;padding:6px 0" title="${esc([o.online ? 'Logado agora' : (o.ultimo ? 'Visto por último em ' + fmtUlt(o.ultimo) : 'Ainda sem registro de acesso'), o.ultimoLogin ? 'Último login: ' + fmtUlt(o.ultimoLogin) : ''].filter(Boolean).join(' · '))}">
         <span style="width:10px;height:10px;border-radius:50%;background:${o.online ? '#22c55e' : '#ef4444'};flex-shrink:0"></span>
         <span style="color:#111;flex:1">${esc(o.nome)}</span>
-        <span style="font-size:11px;color:var(--text-muted)">${o.online ? 'online' : (o.ultimo ? fmtUlt(o.ultimo) : '')}</span>
+        <span class="op-ultimo" style="font-size:11px;color:var(--text-muted)">${o.online ? 'online' : (o.ultimo ? fmtUlt(o.ultimo) : '—')}</span>
       </div>`).join('');
   } catch (e) {
     const el = document.getElementById('menu-operadores-lista');
@@ -19095,7 +19227,7 @@ async function renderControleDemandas() {
 
       // Progresso: conta processos vinculados
       const progItems = (d.itens||[]).map((item, itemIdx) => {
-        const criados = processos.filter(p => p.demandaId && String(p.demandaId) === String(d.id) && p.TipoProcesso === item.tipo).reduce((n, p) => n + qtdItensProcesso(p), 0);
+        const criados = criadosItemDemanda(d, item, processos);
         const pct = item.qtd > 0 ? Math.min(100, Math.round(criados/item.qtd*100)) : 100;
         const obsBtn = `<button class="btn btn-ghost btn-sm" style="padding:0 2px" onclick="editarObsItemDemanda('${d.id}',${itemIdx})" title="${item.obs ? 'Editar observação: ' + esc(item.obs) : 'Adicionar observação'}"><i class="bi ${item.obs ? 'bi-chat-left-text-fill' : 'bi-chat-left-text'}" style="color:${item.obs ? 'var(--accent)' : 'var(--text-muted)'}"></i></button>`;
         const valorComDesc = Math.round((Number(item.valor)||0) * ratioDesc * 100) / 100;
@@ -19277,7 +19409,7 @@ function badgeDesmembramentoDemanda(d) {
 // Unidades (processos) de cada item que ainda não foram abertas
 function _unidadesNaoAbertasDemanda(d, processos) {
   return (d && d.itens || []).map((item, idx) => {
-    const criados = (processos || []).filter(p => p.demandaId && String(p.demandaId) === String(d.id) && p.TipoProcesso === item.tipo).reduce((n, p) => n + qtdItensProcesso(p), 0);
+    const criados = criadosItemDemanda(d, item, processos);
     return { idx, item, criados, restantes: Math.max(0, (Number(item.qtd) || 0) - criados) };
   });
 }
@@ -19598,7 +19730,7 @@ async function renderMinhasDemandas() {
 
     function buildCard(d) {
       const itensHtml = (d.itens||[]).map((item, itemIdx) => {
-        const criados = processos.filter(p => p.demandaId && String(p.demandaId) === String(d.id) && p.TipoProcesso === item.tipo).reduce((n, p) => n + qtdItensProcesso(p), 0);
+        const criados = criadosItemDemanda(d, item, processos);
         const concluido = criados >= item.qtd;
         const restantes = item.qtd - criados;
         const eCraf = ehRenovacaoCRAF(item.tipo);
@@ -19613,11 +19745,14 @@ async function renderMinhasDemandas() {
           <div>
             <div style="font-weight:600;font-size:13px;display:flex;align-items:center;gap:2px">${esc(item.tipo)}${obsBtn}</div>
             <div style="font-size:12px;color:var(--text-muted);margin-top:2px">
-              ${criados} de ${item.qtd} processo(s) criado(s) · ${valorTxt}
+              ${TIPOS_SEM_PROCESSO_DEMANDA.includes(item.tipo) ? `${criados} de ${item.qtd} renovado(s) <span style="color:var(--text-muted)">(sem processo — renovar na página do cliente)</span>` : `${criados} de ${item.qtd} processo(s) criado(s)`} · ${valorTxt}
+              ${(item.renovados || []).length ? `<div class="demanda-renovados" style="font-size:11.5px;color:#166534">${item.renovados.map(r => `<i class="bi bi-check2 me-1"></i>Renovado em ${fmtDate(r.data)}${r.usuario ? ' por ' + esc(r.usuario) : ''}`).join('<br>')}</div>` : ''}
               ${concluido ? '<span class="badge badge-green" style="margin-left:6px">Concluído</span>' : ''}
             </div>
           </div>
-          ${!concluido && d.status === 'Aberta'
+          ${!concluido && d.status === 'Aberta' && TIPOS_SEM_PROCESSO_DEMANDA.includes(item.tipo)
+            ? `<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn btn-outline btn-sm" onclick="navigate('clientes/perfil',{id:'${escJs(String(d.clienteId))}',tab:'ibama'})" title="A renovação do SIMAF é feita na página do cliente (aba IBAMA)"><i class="bi bi-person me-1"></i>Ir ao cliente</button><button class="btn btn-primary btn-sm btn-simaf-renovado" onclick="informarRenovacaoDemanda('${escJs(String(d.id))}',${itemIdx})"><i class="bi bi-check2-circle me-1"></i>SIMAF renovado</button></div>`
+            : !concluido && d.status === 'Aberta'
             ? (usaCascata
                 ? `<button class="btn btn-primary btn-sm" onclick="abrirCascataDemanda('${d.id}',${itemIdx})"><i class="bi bi-list-check me-1"></i>Abrir Processos (${restantes})</button>`
                 : `<button class="btn btn-primary btn-sm" onclick="navigate('processos/novo',{clienteId:'${d.clienteId}',demandaId:'${d.id}',demandaNumero:'${escJs(d.numero||'')}',tipoProcesso:encodeURIComponent('${escJs(item.tipo)}'),valorDemanda:'${valUnitProx}',dataOrcamento:'${escJs(d.orcamentoData||'')}'})"><i class="bi bi-plus-lg me-1"></i>Abrir Processo</button>`)
@@ -19625,7 +19760,7 @@ async function renderMinhasDemandas() {
         </div>`;
       }).join('');
       const temIncompleto = (d.itens||[]).some(item => {
-        const criados = processos.filter(p => p.demandaId && String(p.demandaId) === String(d.id) && p.TipoProcesso === item.tipo).reduce((n, p) => n + qtdItensProcesso(p), 0);
+        const criados = criadosItemDemanda(d, item, processos);
         return criados < (item.qtd||0);
       });
       const podeReabrir = d.status !== 'Aberta' && temIncompleto;
@@ -19683,7 +19818,7 @@ async function abrirCascataDemanda(demandaId, itemIdx) {
     const item = (d.itens || [])[itemIdx];
     if (!item) throw new Error('Item da demanda não encontrado.');
     const processos = await App.getProcessos();
-    const criados = processos.filter(p => p.demandaId && String(p.demandaId) === String(d.id) && p.TipoProcesso === item.tipo).reduce((n, p) => n + qtdItensProcesso(p), 0);
+    const criados = criadosItemDemanda(d, item, processos);
     const restantes = Math.max(0, item.qtd - criados);
     if (restantes < 1) { toast('Todos os processos deste item já foram criados.', 'info'); return; }
     const armas = (await App.getArmas()).filter(a => String(a.ClienteId) === String(d.clienteId) && !armaForaDeUso(a));
@@ -20277,12 +20412,26 @@ const PAINEL_CONFIG_PADRAO = {
   revisaoDias: 3,              // a cada quantos dias de uso
   gerencialOperadores: ['Andrieli', 'Geison', 'Janaína', 'Julia', 'Priscila'],
   gerencialDiasEmail: 7,       // "Aguardando Protocolo (email)" há mais de N dias
+  gerencialDiasSemProtocolo: 15, // V6.24: abertos há mais de N dias sem número de protocolo
+  // V6.24: itens do card "Documentos para assinar" (PDFs emitidos que o cliente assina)
+  itensAssinar: ['Anexo C', 'Procuração', 'DSA', 'Declaração de Segurança do Acervo', 'Requerimento', 'Declaração de Residência'],
 };
 function painelConfig() {
   const c = { ...PAINEL_CONFIG_PADRAO, ...((window._painelCfg && typeof window._painelCfg === 'object' && !Array.isArray(window._painelCfg)) ? window._painelCfg : {}) };
   c.revisaoDias = Math.max(1, Number(c.revisaoDias) || PAINEL_CONFIG_PADRAO.revisaoDias);
   c.gerencialDiasEmail = Math.max(0, Number(c.gerencialDiasEmail) || 0);
+  c.gerencialDiasSemProtocolo = Math.max(0, Number(c.gerencialDiasSemProtocolo) || 0);
+  if (!Array.isArray(c.itensAssinar)) c.itensAssinar = PAINEL_CONFIG_PADRAO.itensAssinar.slice();
   return c;
+}
+// Item do checklist que entra no card "Documentos para assinar" (contém um dos nomes configurados)
+function ehItemAssinar(nome, cfg) {
+  const k = _chkChave(nome);
+  return ((cfg || painelConfig()).itensAssinar || []).some(t => {
+    const tk = _chkChave(t); if (!tk) return false;
+    const i = k.indexOf(tk);
+    return i >= 0 && (i === 0 || /\W/.test(k[i - 1])) && (i + tk.length === k.length || /\W/.test(k[i + tk.length]));
+  });
 }
 const STATUS_EMAIL_PROT = 'Aguardando Protocolo (email)';
 const _plDiasTxt = n => `${n} dia${n === 1 ? '' : 's'}`;
@@ -20291,7 +20440,10 @@ function slugUsuario(u) { return String(u || '').normalize('NFD').replace(/[̀-�
 // ---------- Categorias dos itens do checklist ----------
 const CATEGORIAS_CHECKLIST = ['Pessoal', 'Operador', 'Terceiros'];
 const CARD_PESSOAL = '__pessoal__';
-function _chkChave(nome) { return String(nome || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim(); }
+// V6.24: "Habitualidade" e "Declaração de Habitualidade" são o mesmo item (um card só)
+const _ALIAS_CHAVE_CHK = { 'habitualidade': 'declaracao de habitualidade' };
+function _chkChave(nome) { const k = String(nome || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim(); return _ALIAS_CHAVE_CHK[k] || k; }
+function nomeCanonicoItemChk(nome) { return /^\s*habitualidade\s*$/i.test(String(nome || '')) ? 'Declaração de Habitualidade' : String(nome || '').trim(); }
 function categoriaPadraoItem(nome) {
   const k = _chkChave(nome);
   if (/^certidao|anexo c|^dsa\b|seguranca do acervo|requerimento|procuracao|\bgru\b|pagamento da taxa|ctf|declaracao de residencia|termo de transferencia|autorizacao de caca/.test(k)) return 'Operador';
@@ -20314,28 +20466,30 @@ function categoriaItemChecklist(nome) { return _categoriaCom(_chkCatEstado(), no
 // Todos os nomes de itens conhecidos (checklists atuais + padrão + edição em andamento), sem repetir
 function nomesItensChecklist() {
   const porChave = new Map();
-  const add = n => { const k = _chkChave(n); if (k && !porChave.has(k)) porChave.set(k, String(n).trim()); };
+  const add = n => { const k = _chkChave(n); if (k && !porChave.has(k)) porChave.set(k, nomeCanonicoItemChk(n)); };
   const walk = obj => Object.values(obj || {}).forEach(v => Array.isArray(v) ? v.forEach(add) : (v && typeof v === 'object' ? walk(v) : null));
   walk(typeof CHECKLISTS !== 'undefined' ? CHECKLISTS : {}); walk(typeof CHECKLISTS_DEFAULT !== 'undefined' ? CHECKLISTS_DEFAULT : {}); walk(window._chkEdit || {});
   return [...porChave.values()].sort((a, b) => a.localeCompare(b, 'pt-BR'));
 }
-const _RANK_CARDS = { 'avaliacao psicologica': 0, 'teste de tiro': 1, 'declaracao de filiacao': 2, 'habitualidade': 3, 'declaracao de habitualidade': 4, [CARD_PESSOAL]: 5 };
+const CARD_ASSINAR = '__assinar__';   // V6.24: documentos emitidos em PDF que o cliente precisa assinar
+const _RANK_CARDS = { 'avaliacao psicologica': 0, 'teste de tiro': 1, 'declaracao de filiacao': 2, 'declaracao de habitualidade': 3, [CARD_PESSOAL]: 4, [CARD_ASSINAR]: 5 };
 function _cmpCardsPadrao(a, b) {
   const ra = a in _RANK_CARDS ? _RANK_CARDS[a] : 100, rb = b in _RANK_CARDS ? _RANK_CARDS[b] : 100;
   return ra - rb || a.localeCompare(b, 'pt-BR');
 }
 // Ordem de importância dos cards: a salva (só os que ainda existem) + os novos no fim
 function _ordemCardsCom(estado, extras) {
-  const disp = new Set([CARD_PESSOAL]);
+  const disp = new Set([CARD_PESSOAL, CARD_ASSINAR]);
   nomesItensChecklist().forEach(n => { if (_categoriaCom(estado, n) === 'Terceiros') disp.add(_chkChave(n)); });
   (extras || []).forEach(k => disp.add(k));
-  const salvo = ((estado && estado.ordem) || []).filter(k => disp.has(k));
+  const salvo = ((estado && estado.ordem) || []).map(k => _ALIAS_CHAVE_CHK[k] || k).filter(k => disp.has(k));
   const resto = [...disp].filter(k => !salvo.includes(k)).sort(_cmpCardsPadrao);
   return [...new Set(salvo)].concat(resto);
 }
 function ordemCardsPainel(extras) { return _ordemCardsCom(_chkCatEstado(), extras); }
 function tituloCardChave(chave) {
   if (chave === CARD_PESSOAL) return 'Documentos pessoais';
+  if (chave === CARD_ASSINAR) return 'Documentos para assinar';
   return nomesItensChecklist().find(n => _chkChave(n) === chave) || chave;
 }
 
@@ -20497,28 +20651,36 @@ function processosDoEscopo(processos, op) { return op ? processos.filter(p => p.
 // Monta os cards de cobrança: Terceiros = 1 card por item; Pessoal = 1 card agrupado por cliente
 function montarCardsCobranca(processos, cfg) {
   const lista = ordenarPorPrioridade(processos.filter(p => processoEntraCobranca(p, cfg)));
-  const terceiros = new Map(), pessoal = new Map();
+  const terceiros = new Map(), pessoal = new Map(), assinar = new Map();
+  cfg = cfg || painelConfig();
   lista.forEach(p => {
     itensPendentesChecklist(p).forEach(i => {
+      if (ehItemAssinar(i.nome, cfg)) {
+        const cidA = String(p.ClienteId);
+        if (!assinar.has(cidA)) assinar.set(cidA, { clienteId: cidA, nome: p.ClienteNome || '—', itens: [] });
+        assinar.get(cidA).itens.push({ nome: i.nome, p });
+        return;
+      }
       const cat = categoriaItemChecklist(i.nome);
       if (cat === 'Operador') return;
       const cid = String(p.ClienteId);
       if (cat === 'Terceiros') {
         const k = _chkChave(i.nome);
-        if (!terceiros.has(k)) terceiros.set(k, { chave: k, titulo: tituloCardChave(k) || i.nome, clientes: new Map() });
+        if (!terceiros.has(k)) terceiros.set(k, { chave: k, titulo: tituloCardChave(k) || nomeCanonicoItemChk(i.nome), clientes: new Map() });
         const card = terceiros.get(k);
         if (!card.clientes.has(cid)) card.clientes.set(cid, { clienteId: cid, nome: p.ClienteNome || '—', processos: [] });
         const cli = card.clientes.get(cid);
         if (!cli.processos.some(x => String(x.id) === String(p.id))) cli.processos.push(p);
       } else {
         if (!pessoal.has(cid)) pessoal.set(cid, { clienteId: cid, nome: p.ClienteNome || '—', itens: [] });
-        pessoal.get(cid).itens.push({ nome: i.nome, p });
+        pessoal.get(cid).itens.push({ nome: nomeCanonicoItemChk(i.nome), p });
       }
     });
   });
   const cards = [];
   ordemCardsPainel([...terceiros.keys()]).forEach(k => {
     if (k === CARD_PESSOAL) { if (pessoal.size) cards.push({ chave: k, tipo: 'pessoal', titulo: 'Documentos pessoais', clientes: [...pessoal.values()] }); }
+    else if (k === CARD_ASSINAR) { if (assinar.size) cards.push({ chave: k, tipo: 'assinar', titulo: 'Documentos para assinar', clientes: [...assinar.values()] }); }
     else if (terceiros.has(k)) { const c = terceiros.get(k); cards.push({ chave: k, tipo: 'terceiros', titulo: c.titulo, clientes: [...c.clientes.values()] }); }
   });
   return cards;
@@ -20539,7 +20701,7 @@ function marcarSolicitado(chave, marcado) {
 
 function _linkProc(p, txt) { return `<a style="cursor:pointer;color:var(--accent)" onclick="fecharJanelasPainel();navigate('processos/detalhe',{id:'${escJs(String(p.id))}'})">${esc(txt || p.TipoProcesso || '—')}</a>`; }
 function _linkCli(cid, nome) { return `<a style="cursor:pointer;font-weight:600;color:var(--text)" onclick="fecharJanelasPainel();navigate('clientes/perfil',{id:'${escJs(String(cid))}'})">${esc(nome || '—')}</a>`; }
-function fecharJanelasPainel() { ['modal-assist-proc', 'modal-assist-ger', 'modal-painel-status'].forEach(id => document.getElementById(id)?.remove()); }
+function fecharJanelasPainel() { ['modal-assist-proc', 'modal-assist-ger', 'modal-painel-status', 'modal-lista-clubes'].forEach(id => document.getElementById(id)?.remove()); }
 
 // ---------- V6.23: informações extras ao lado do cliente nos cards ----------
 // Declaração de Filiação / Habitualidade -> clube do cliente
@@ -20614,28 +20776,109 @@ function extraClienteCardHtml(card, cid) {
   return h + `<span class="painel-ag-slot" data-cli="${esc(String(cid))}" data-papel="${tipo}">${_agSlotConteudo(cid, tipo)}</span>`;
 }
 
+// ---------- V6.24: lista dos clientes por clube (cards de Declaração de Filiação / Habitualidade) ----------
+function _clubeDoCliente(c) {
+  const ex = _painelExtras();
+  if (!c) return null;
+  if (c.ClubeId && ex.clubes.get(String(c.ClubeId))) return ex.clubes.get(String(c.ClubeId));
+  const nome = _chkChave(c.ClubeNome || c.NomeClubeAtiro || '');
+  if (!nome) return null;
+  return [...ex.clubes.values()].find(cl => _chkChave(cl.Title) === nome) || { id: 'nome:' + nome, Title: c.ClubeNome || c.NomeClubeAtiro };
+}
+function gruposClubesCard(card) {
+  const ex = _painelExtras();
+  const grupos = new Map();
+  (card.clientes || []).forEach(x => {
+    const c = ex.clientes.get(String(x.clienteId)) || { Title: x.nome };
+    const cl = _clubeDoCliente(c);
+    const k = cl ? String(cl.id) : '__sem__';
+    if (!grupos.has(k)) grupos.set(k, { chave: k, clube: cl, clientes: [] });
+    grupos.get(k).clientes.push({ id: x.clienteId, nome: c.Title || x.nome || '—', cpf: c.CPF || '' });
+  });
+  return [...grupos.values()].sort((a, b) => (a.clube ? 0 : 1) - (b.clube ? 0 : 1) || String(a.clube && a.clube.Title || '').localeCompare(String(b.clube && b.clube.Title || ''), 'pt-BR'));
+}
+function textoListaClube(card, g) {
+  const declaracao = /habitualidade/.test(card.chave) ? 'Habitualidade' : 'Filiação';
+  const lista = g.clientes.map(c => `• ${c.nome}${c.cpf ? ' — CPF ' + fmtCPF(c.cpf) : ''}`).join('\n');
+  return msgWhatsApp('solicitarDeclaracaoLista', { declaracao, clube: g.clube ? g.clube.Title : '', lista, qtd: g.clientes.length });
+}
+async function copiarTextoPainel(texto, msgOk) {
+  try { await navigator.clipboard.writeText(texto); }
+  catch (e) {
+    const ta = document.createElement('textarea'); ta.value = texto; ta.style.cssText = 'position:fixed;left:-9999px';
+    document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e2) {} ta.remove();
+  }
+  toast(msgOk || 'Copiado!', 'success');
+}
+async function abrirListaClubesCard(chave) {
+  const card = ((window._painelDados && window._painelDados.cards) || []).find(c => c.chave === chave);
+  if (!card) return;
+  if (!_painelExtras().clientes.size) await carregarExtrasPainel();
+  const grupos = gruposClubesCard(card);
+  window._listaClubes = { card, grupos };
+  document.getElementById('modal-lista-clubes')?.remove();
+  const m = document.createElement('div');
+  m.id = 'modal-lista-clubes';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  m.innerHTML = `<div style="background:#fff;border-radius:14px;max-width:680px;width:100%;max-height:88vh;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.25)">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:16px 20px;border-bottom:1px solid var(--border)">
+      <h3 style="margin:0;font-size:16px"><i class="bi bi-building me-2" style="color:#7c3aed"></i>${esc(card.titulo)} — lista por clube</h3>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button class="btn btn-outline btn-sm" id="lista-clubes-copiar-tudo" onclick="copiarListaClubesTudo()"><i class="bi bi-clipboard me-1"></i>Copiar tudo</button>
+        <button onclick="document.getElementById('modal-lista-clubes').remove()" style="background:none;border:none;font-size:22px;cursor:pointer;line-height:1">×</button>
+      </div>
+    </div>
+    <div style="overflow-y:auto;flex:1;padding:12px 20px">
+      <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">Confira o texto (dá para editar), depois copie ou abra o WhatsApp do clube com a mensagem já digitada.${usaCentralWhats() ? ' A conversa abre no WhatsApp do sistema.' : ''}</p>
+      ${grupos.map((g, gi) => {
+        const tel = g.clube ? String(g.clube.Whatsapp || g.clube.Telefone || g.clube.Celular || '').replace(/\D/g, '') : '';
+        return `<div class="lista-clube-grupo" data-clube="${esc(g.chave)}" style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+            <div style="font-weight:700;font-size:14px;color:${g.clube ? '#5b21b6' : '#6b7280'}"><i class="bi bi-building me-1"></i>${g.clube ? esc(g.clube.Title) : 'Sem clube no cadastro'} <span style="font-weight:400;color:var(--text-muted);font-size:12px">(${g.clientes.length} cliente${g.clientes.length === 1 ? '' : 's'})</span></div>
+            <div style="display:flex;gap:6px">
+              <button class="btn btn-outline btn-sm btn-copiar-clube" onclick="copiarTextoPainel(document.getElementById('lista-clube-txt-${gi}').value,'Lista copiada!')"><i class="bi bi-clipboard me-1"></i>Copiar</button>
+              ${!g.clube ? '' : tel
+                ? `<button class="btn btn-sm btn-whats-clube" style="background:#25d366;color:#fff;border:none" onclick="abrirWhatsComTexto('${escJs(tel)}',document.getElementById('lista-clube-txt-${gi}').value)"><i class="bi bi-whatsapp me-1"></i>WhatsApp do clube</button>`
+                : `<button class="btn btn-outline btn-sm btn-whats-clube" disabled title="Cadastre o WhatsApp do clube em Clubes de Tiro"><i class="bi bi-whatsapp me-1"></i>Clube sem WhatsApp</button>`}
+            </div>
+          </div>
+          <textarea id="lista-clube-txt-${gi}" class="lista-clube-txt" rows="${Math.min(12, g.clientes.length + 5)}" style="width:100%;box-sizing:border-box;font-family:inherit;font-size:12.5px">${esc(textoListaClube(card, g))}</textarea>
+        </div>`;
+      }).join('')}
+    </div></div>`;
+  m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+  document.body.appendChild(m);
+}
+function copiarListaClubesTudo() {
+  const l = window._listaClubes; if (!l) return;
+  const partes = l.grupos.map((g, gi) => `*${g.clube ? g.clube.Title : 'Sem clube no cadastro'}*\n${(document.getElementById('lista-clube-txt-' + gi) || {}).value || textoListaClube(l.card, g)}`);
+  copiarTextoPainel(partes.join('\n\n'), 'Listas de todos os clubes copiadas!');
+}
+
 // Corpo (linhas de clientes) de um card de cobrança
 function corpoCardCobrancaHtml(card, opts) {
   opts = opts || {};
   const marcados = opts.checkbox ? _solicitadosHoje().s.marcados : {};
   return card.clientes.map(c => {
     const chk = `${card.chave}|${c.clienteId}`;
-    const ehMax = card.tipo === 'pessoal' ? c.itens.some(x => ehPrioridadeMaxima(x.p)) : c.processos.some(ehPrioridadeMaxima);
-    const detalhe = card.tipo === 'pessoal'
+    const porCli = card.tipo === 'pessoal' || card.tipo === 'assinar';
+    const ehMax = porCli ? c.itens.some(x => ehPrioridadeMaxima(x.p)) : c.processos.some(ehPrioridadeMaxima);
+    const detalhe = porCli
       ? (() => {
           const porProc = new Map();
           c.itens.forEach(x => { const k = String(x.p.id); if (!porProc.has(k)) porProc.set(k, { p: x.p, nomes: [] }); porProc.get(k).nomes.push(x.nome); });
-          return [...porProc.values()].map(g => `<div style="font-size:12px;color:#374151;margin-top:2px"><i class="bi bi-file-earmark-text me-1" style="color:var(--text-muted)"></i><strong>${g.nomes.map(esc).join(', ')}</strong> <span style="color:var(--text-muted)">(${_linkProc(g.p)})</span></div>`).join('');
+          return [...porProc.values()].map(g => `<div style="font-size:12px;color:#374151;margin-top:2px"><i class="bi ${card.tipo === 'assinar' ? 'bi-pen' : 'bi-file-earmark-text'} me-1" style="color:var(--text-muted)"></i><strong>${g.nomes.map(esc).join(', ')}</strong> <span style="color:var(--text-muted)">(${_linkProc(g.p)})</span></div>`).join('');
         })()
       : `<div style="font-size:12px;color:var(--text-muted);margin-top:2px">${c.processos.map(p => _linkProc(p)).join(' · ')}</div>`;
     return `<div class="painel-cli-linha" style="display:flex;gap:10px;align-items:flex-start;padding:7px 14px;border-bottom:1px solid var(--border)${ehMax ? ';background:#fffbeb' : ''}">
       ${opts.checkbox ? `<label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--text-muted);white-space:nowrap;cursor:pointer;margin-top:2px" title="Marque quando já tiver pedido (vale só hoje)"><input type="checkbox" class="chk-solicitado" data-chave="${esc(chk)}" ${marcados[chk] ? 'checked' : ''} onchange="marcarSolicitado(this.dataset.chave,this.checked)" /> Já solicitado</label>` : ''}
-      <div style="min-width:0;flex:1">${_linkCli(c.clienteId, c.nome)}${extraClienteCardHtml(card, c.clienteId)}${ehMax ? ' ' + badgePrioridadeMaximaHtml((card.tipo === 'pessoal' ? c.itens.map(x => x.p) : c.processos).find(ehPrioridadeMaxima)) : ''}${detalhe}</div>
+      <div style="min-width:0;flex:1">${_linkCli(c.clienteId, c.nome)}${extraClienteCardHtml(card, c.clienteId)}${ehMax ? ' ' + badgePrioridadeMaximaHtml((porCli ? c.itens.map(x => x.p) : c.processos).find(ehPrioridadeMaxima)) : ''}${detalhe}</div>
     </div>`;
   }).join('');
 }
 function _iconeCard(card) {
   if (card.tipo === 'pessoal') return 'bi-person-vcard';
+  if (card.tipo === 'assinar') return 'bi-pen';
   const k = card.chave;
   if (/psicolog/.test(k)) return 'bi-clipboard2-pulse';
   if (/teste de tiro/.test(k)) return 'bi-bullseye';
@@ -20705,7 +20948,7 @@ async function renderPainelGerencial() {
   }).join('');
 
   const cardsHtml = cards.length ? cards.map(c => `<div class="card painel-card-cobranca" data-chave="${esc(c.chave)}" style="margin:0">
-      <div class="card-header"><h3 style="font-size:14px"><i class="bi ${_iconeCard(c)} me-2" style="color:${c.tipo === 'pessoal' ? '#7c3aed' : '#0891b2'}"></i>${esc(c.titulo)}</h3><span class="badge badge-blue">${c.clientes.length} cliente(s)</span></div>
+      <div class="card-header"><h3 style="font-size:14px"><i class="bi ${_iconeCard(c)} me-2" style="color:${c.tipo === 'pessoal' ? '#7c3aed' : c.tipo === 'assinar' ? '#b45309' : '#0891b2'}"></i>${esc(c.titulo)}</h3><div style="display:flex;gap:6px;align-items:center">${_tipoExtraCard(c) === 'clube' ? `<button class="btn btn-outline btn-sm btn-lista-clubes" style="padding:2px 8px;font-size:12px" onclick="abrirListaClubesCard('${escJs(c.chave)}')" title="Lista dos clientes separada por clube, para copiar ou mandar no WhatsApp do clube"><i class="bi bi-list-ul me-1"></i>Lista por clube</button>` : ''}<span class="badge badge-blue">${c.clientes.length} cliente(s)</span></div></div>
       <div class="card-body" style="padding:0;max-height:340px;overflow-y:auto">${corpoCardCobrancaHtml(c)}</div></div>`).join('')
     : `<div class="card"><div class="empty-state" style="padding:30px"><i class="bi bi-check2-all"></i><p>Nenhum documento pendente para cobrar.</p></div></div>`;
 
@@ -20797,6 +21040,10 @@ function gruposGerenciaisOperador(processos, op, cfg) {
     { chave: 'restituido', titulo: 'Restituídos', cor: '#7c3aed', itens: porDias(meus.filter(p => p.Status === 'Restituído')) },
     { chave: 'parado', titulo: 'Parados (mais antigos primeiro)', cor: '#6b7280', itens: porDias(meus.filter(p => p.Status === 'Parado')) },
     { chave: 'email', titulo: `Aguardando Protocolo (email) há mais de ${cfg.gerencialDiasEmail} dias`, cor: '#0891b2', itens: porDias(meus.filter(p => p.Status === STATUS_EMAIL_PROT)).filter(x => x.dias > cfg.gerencialDiasEmail) },
+    // V6.24: abertos há mais de N dias e ainda sem número de protocolo (os dos grupos acima não se repetem)
+    { chave: 'semprot', titulo: `Abertos há mais de ${cfg.gerencialDiasSemProtocolo} dias sem número de protocolo`, cor: '#dc2626', sufixoDias: ' desde a abertura',
+      itens: meus.filter(p => !STATUS_FECHADOS.includes(p.Status) && !['Restituído', 'Parado', 'Processo Futuro', STATUS_EMAIL_PROT].includes(p.Status) && !processoTemProtocolo(p) && p.DataAbertura)
+        .map(p => ({ p, dias: Math.max(0, -(daysBetween(normISO(p.DataAbertura)) || 0)) })).filter(x => x.dias > cfg.gerencialDiasSemProtocolo).sort((a, b) => b.dias - a.dias) },
   ];
 }
 const _chaveCobranca = p => `${p.id}|${p.Status}`;
@@ -20829,7 +21076,7 @@ async function abrirAssistenteGerencial() {
         </div>
       </div>
       <div style="overflow-y:auto;flex:1;padding:6px 0">
-        ${total ? grupos.map((g, gi) => `<div style="padding:8px 20px">
+        ${total ? grupos.map((g, gi) => `<div style="padding:8px 20px" class="assist-ger-grupo" data-grupo="${g.chave}">
           <div style="font-size:13px;font-weight:700;color:${g.cor};margin-bottom:4px">${gi + 1}. ${esc(g.titulo)} <span style="font-weight:400;color:var(--text-muted)">(${g.itens.length})</span></div>
           ${g.itens.length ? g.itens.map(({ p, dias }) => {
             const pend = itensPendentesChecklist(p), r = cob[_chaveCobranca(p)];
@@ -20837,7 +21084,7 @@ async function abrirAssistenteGerencial() {
               <input type="checkbox" class="chk-cobranca" data-id="${esc(String(p.id))}" ${r ? 'checked' : ''} />
               <div style="flex:1;min-width:0;font-size:13px">${_linkCli(p.ClienteId, p.ClienteNome)} — ${_linkProc(p)}
                 <div style="font-size:11.5px;color:var(--text-muted)">${pend.length ? `${pend.length} item(ns) pendente(s) no checklist` : 'Checklist completo'}<span class="cob-info" style="color:#16a34a;margin-left:6px">${fmtCob(r)}</span></div></div>
-              <span class="badge" style="background:${dias >= 15 ? '#fee2e2' : '#f1f5f9'};color:${dias >= 15 ? '#991b1b' : '#334155'};white-space:nowrap">${_plDiasTxt(dias)}</span></div>`;
+              <span class="badge" style="background:${dias >= 15 ? '#fee2e2' : '#f1f5f9'};color:${dias >= 15 ? '#991b1b' : '#334155'};white-space:nowrap">${_plDiasTxt(dias)}${g.sufixoDias || ''}</span></div>`;
           }).join('') : '<div style="font-size:12px;color:var(--text-muted);padding:2px 0 6px">Nenhum.</div>'}
         </div>`).join('') : '<div class="empty-state" style="padding:30px"><i class="bi bi-emoji-smile"></i><p>Nada para cobrar deste operador.</p></div>'}
       </div>
@@ -21046,7 +21293,11 @@ function renderConfigPainel() {
           <p style="font-size:12px;color:var(--text-muted);margin:6px 0 0">Conta só os dias em que o operador entrou no sistema. Os administradores não fazem a revisão.</p></div></div>
         <div class="form-section"><div class="form-section-title">Assistente Gerencial</div><div class="form-body" style="font-size:13px">
           <div style="margin-bottom:6px">Operadores (na ordem dos cards):</div>${chks('ops', RESPONSAVEIS, cfg.gerencialOperadores)}
-          <label style="display:flex;align-items:center;gap:6px;margin-top:8px">"Aguardando Protocolo (email)" há mais de <input type="number" id="cfgp-dias-email" min="0" max="90" value="${cfg.gerencialDiasEmail}" style="width:70px" /> dias</label></div></div>
+          <label style="display:flex;align-items:center;gap:6px;margin-top:8px">"Aguardando Protocolo (email)" há mais de <input type="number" id="cfgp-dias-email" min="0" max="90" value="${cfg.gerencialDiasEmail}" style="width:70px" /> dias</label>
+          <label style="display:flex;align-items:center;gap:6px;margin-top:8px">Abertos há mais de <input type="number" id="cfgp-dias-semprot" min="0" max="365" value="${cfg.gerencialDiasSemProtocolo}" style="width:70px" /> dias sem número de protocolo</label></div></div>
+        <div class="form-section"><div class="form-section-title">Card "Documentos para assinar"</div><div class="form-body" style="font-size:13px">
+          <p style="font-size:12px;color:var(--text-muted);margin:0 0 6px">Itens do checklist (um por linha) que são PDFs emitidos para o cliente assinar. Vale qualquer item que tenha esse nome (ex.: "Requerimento" pega também "Requerimento SINARM").</p>
+          <textarea id="cfgp-assinar" rows="6" style="width:100%;max-width:420px;box-sizing:border-box;font-family:inherit">${esc(cfg.itensAssinar.join('\n'))}</textarea></div></div>
       </div></div>`;
 }
 async function salvarConfigPainel() {
@@ -21057,6 +21308,8 @@ async function salvarConfigPainel() {
     revisaoDias: Math.max(1, Number(document.getElementById('cfgp-rev-dias')?.value) || 3),
     gerencialOperadores: RESPONSAVEIS.filter(r => vals('ops').includes(r)),
     gerencialDiasEmail: Math.max(0, Number(document.getElementById('cfgp-dias-email')?.value) || 0),
+    gerencialDiasSemProtocolo: Math.max(0, Number(document.getElementById('cfgp-dias-semprot')?.value) || 0),
+    itensAssinar: String(document.getElementById('cfgp-assinar')?.value || '').split('\n').map(x => x.trim()).filter(Boolean),
   };
   if (!cfg.statusCobranca.length) { toast('Escolha pelo menos um status para os cards de cobrança.', 'warning'); return; }
   showLoading();
@@ -21173,7 +21426,7 @@ function chkCatSecaoHtml() {
       <div style="font-size:13px;font-weight:700;margin:14px 0 6px">Ordem de importância no Painel e no Assistente de Processos</div>
       <div id="chk-ordem-cards">${ordem.map((k, idx) => `<div class="chk-ordem-linha" data-chave="${esc(k)}" style="display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--border);font-size:13px">
         <span style="min-width:24px;color:var(--text-muted);font-weight:600">${idx + 1}.</span>
-        <span style="flex:1">${k === CARD_PESSOAL ? '<i class="bi bi-person-vcard me-1" style="color:#7c3aed"></i>' : '<i class="bi bi-people me-1" style="color:#0891b2"></i>'}${esc(tituloCardChave(k))}</span>
+        <span style="flex:1">${k === CARD_PESSOAL ? '<i class="bi bi-person-vcard me-1" style="color:#7c3aed"></i>' : k === CARD_ASSINAR ? '<i class="bi bi-pen me-1" style="color:#b45309"></i>' : '<i class="bi bi-people me-1" style="color:#0891b2"></i>'}${esc(tituloCardChave(k))}</span>
         <button class="btn btn-ghost btn-xs" ${idx === 0 ? 'disabled' : ''} onclick="chkMoverCard(${idx},-1)" title="Subir"><i class="bi bi-arrow-up"></i></button>
         <button class="btn btn-ghost btn-xs" ${idx === ordem.length - 1 ? 'disabled' : ''} onclick="chkMoverCard(${idx},1)" title="Descer"><i class="bi bi-arrow-down"></i></button></div>`).join('')}</div>
     </div></div>`;
@@ -21370,7 +21623,7 @@ async function iniciarApp() {
   // No modo celular (só WhatsApp) não mostramos o sino nem o popup de notificações.
   if (!window._waMobile) verificarSaudeWhatsApp();  // avisa admins se o WhatsApp precisar re-parear
   if (!window._waMobile) (async () => {
-    await autoParadoProcessos();
+    await migrarHabitualidadeProcessos(); await autoParadoProcessos();
     await janelasPosLogin();   // V6.22: informativos e revisão obrigatória (uma janela de cada vez)
     await gerarNotificacoesAutomaticas();
     const naoLidas = await atualizarBadgeNotificacoes();
