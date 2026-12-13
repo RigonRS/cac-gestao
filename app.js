@@ -1249,8 +1249,8 @@ function perguntarTipoRenovacao(titulo, onEscolha) {
   document.getElementById('btn-tipo-cancelar').onclick  = () => modal.remove();
 }
 
-async function registrarExtraRenovacao(tipo, clienteId, clienteNome, detalhe) {
-  const responsavel = getCurrentUserName();
+async function registrarExtraRenovacao(tipo, clienteId, clienteNome, detalhe, responsavelForcado) {
+  const responsavel = responsavelForcado || getCurrentUserName();
   if (!EXTRAS_USERS.includes(responsavel)) return;
   try {
     const lista = await App.graph._readFile('extras_avulsos').catch(() => []);
@@ -6115,12 +6115,45 @@ function criadosItemDemanda(d, item, processos) {
   const abertos = (processos || []).filter(p => p.demandaId && String(p.demandaId) === String(d && d.id) && p.TipoProcesso === item.tipo).reduce((n, p) => n + qtdItensProcesso(p), 0);
   return abertos + (Array.isArray(item && item.renovados) ? item.renovados.length : 0);
 }
+// V6.25: abre a janela para informar a renovação do SIMAF da demanda (escolhe o SIMAF e a nova validade).
+// Ao confirmar: grava no histórico do SIMAF como Renovação Periódica e lança o extra do operador da demanda.
 async function informarRenovacaoDemanda(demandaId, itemIdx) {
   const lista = window._controleDemandasLista || [];
-  const d0 = lista.find(x => String(x.id) === String(demandaId));
+  let d0 = lista.find(x => String(x.id) === String(demandaId));
+  if (!d0) { const raw = await App.graph._readFile('demandas').catch(() => []); d0 = (Array.isArray(raw) ? raw : []).find(x => String(x.id) === String(demandaId)); }
   const it0 = d0 && (d0.itens || [])[itemIdx];
-  const ok = await confirmarModal({ titulo: 'SIMAF renovado?', mensagem: `Confirmar que o ${it0 ? it0.tipo : 'SIMAF Adicional'} de ${d0 ? d0.clienteNome || 'cliente' : 'cliente'} já foi renovado na página do cliente? Não é aberto processo: só fica registrado nesta demanda.`, okLabel: 'Sim, foi renovado', icone: 'bi-check2-circle' });
-  if (!ok) return;
+  if (!d0 || !it0) { toast('Demanda não encontrada.', 'error'); return; }
+  let cliente = null;
+  try { cliente = await App.graph.getItem(CONFIG.listas.clientes, d0.clienteId); } catch (e) {}
+  let simafs = []; try { simafs = JSON.parse((cliente && cliente.SIMAFs) || '[]'); } catch (e) {}
+  if (!Array.isArray(simafs)) simafs = [];
+  document.getElementById('modal-simaf-demanda')?.remove();
+  const m = document.createElement('div');
+  m.id = 'modal-simaf-demanda';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  m.innerHTML = `<div style="background:#fff;border-radius:14px;padding:24px;max-width:460px;width:100%;box-shadow:0 20px 60px rgba(0,0,0,.25)">
+    <h3 style="margin:0 0 8px;font-size:16px"><i class="bi bi-check2-circle me-2" style="color:var(--success)"></i>${esc(it0.tipo)} renovado</h3>
+    <p style="font-size:13px;color:var(--text-muted);margin:0 0 14px">${esc(d0.clienteNome || '')} — demanda ${esc(d0.numero || '')}. Não é aberto processo: a renovação entra no histórico do SIMAF como <strong>Renovação Periódica</strong> e o extra vai para <strong>${esc(d0.operador || getCurrentUserName())}</strong>.</p>
+    ${simafs.length ? `<label style="font-size:13px;font-weight:600">SIMAF (propriedade)</label>
+      <select id="simaf-dem-sel" style="width:100%;margin:4px 0 12px">${simafs.map((x, i) => `<option value="${i}">${esc(x.NomePropriedade || 'SIMAF ' + (i + 1))}${x.DataValidade ? ' — vence ' + fmtDate(normISO(x.DataValidade)) : ''}</option>`).join('')}</select>
+      <label style="font-size:13px;font-weight:600">Nova data de vencimento</label>
+      <input type="date" id="simaf-dem-data" style="width:100%;margin:4px 0 4px;box-sizing:border-box" />
+      <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:14px">Deixe em branco se a validade já foi atualizada na página do cliente.</div>`
+      : `<div style="background:#fef3c7;color:#92400e;border-radius:8px;padding:8px 12px;font-size:12.5px;margin-bottom:14px"><i class="bi bi-exclamation-triangle me-1"></i>Este cliente não tem SIMAF cadastrado. A renovação fica registrada no histórico mesmo assim.</div>`}
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn btn-outline btn-sm" onclick="document.getElementById('modal-simaf-demanda').remove()">Cancelar</button>
+      <button class="btn btn-primary btn-sm" id="simaf-dem-ok"><i class="bi bi-check-lg me-1"></i>Confirmar renovação</button>
+    </div></div>`;
+  m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+  document.body.appendChild(m);
+  m.querySelector('#simaf-dem-ok').onclick = () => {
+    const idxSimaf = simafs.length ? Number(document.getElementById('simaf-dem-sel').value) : -1;
+    const novaData = simafs.length ? (document.getElementById('simaf-dem-data').value || '') : '';
+    m.remove();
+    return _confirmarRenovacaoDemanda(demandaId, itemIdx, idxSimaf, novaData);
+  };
+}
+async function _confirmarRenovacaoDemanda(demandaId, itemIdx, idxSimaf, novaData) {
   showLoading();
   try {
     const raw = await App.graph._readFile('demandas').catch(() => []);
@@ -6132,10 +6165,34 @@ async function informarRenovacaoDemanda(demandaId, itemIdx) {
     if (!item) throw new Error('Item da demanda não encontrado.');
     const feitos = criadosItemDemanda(d, item, await App.getProcessos());
     if (feitos >= (Number(item.qtd) || 0)) { toast('Este item já está concluído.', 'info'); return; }
-    item.renovados = (Array.isArray(item.renovados) ? item.renovados : []).concat({ data: hojeISO(), em: Date.now(), usuario: getCurrentUserName() });
+    const quem = getCurrentUserName();
+    const operador = EXTRAS_USERS.includes(d.operador) ? d.operador : quem;
+    // Histórico do SIMAF (e nova validade, se informada)
+    const cliente = await App.graph.getItem(CONFIG.listas.clientes, d.clienteId);
+    let simafs = []; try { simafs = JSON.parse(cliente.SIMAFs || '[]'); } catch (e) {}
+    if (!Array.isArray(simafs)) simafs = [];
+    const sim = idxSimaf >= 0 ? simafs[idxSimaf] : null;
+    const propriedade = (sim && sim.NomePropriedade) || '';
+    const upd = {};
+    if (sim && novaData) {
+      sim.DataValidade = novaData;
+      if (sim.Desconsiderada === 'sim') { sim.Desconsiderada = ''; sim.DataDesconsiderada = null; }
+      upd.SIMAFs = JSON.stringify(simafs);
+    }
+    let hist = []; try { hist = JSON.parse(cliente.HistoricoRenovacoesSIMAF || '[]'); } catch (e) {}
+    if (!Array.isArray(hist)) hist = [];
+    hist.push({ data: hojeISO(), usuario: quem, tipo: 'periodica', propriedade, demandaId: String(d.id), demandaNumero: d.numero || '' });
+    upd.HistoricoRenovacoesSIMAF = JSON.stringify(hist);
+    await App.graph.updateItem(CONFIG.listas.clientes, d.clienteId, upd);
+    App.invalidateCache('clientes');
+    try { await registrarHistCliente(d.clienteId, 'SIMAF renovado', `${propriedade ? propriedade + ' · ' : ''}Renovação Periódica (demanda ${d.numero || ''})${novaData ? ' · nova validade ' + fmtDate(novaData) : ''}`); } catch (e) {}
+    // Extra do operador da demanda
+    await registrarExtraRenovacao('SIMAF', d.clienteId, cliente.Title || d.clienteNome, `${propriedade ? propriedade + ' · ' : ''}demanda ${d.numero || ''}`, operador);
+    // Demanda
+    item.renovados = (Array.isArray(item.renovados) ? item.renovados : []).concat({ data: hojeISO(), em: Date.now(), usuario: quem, propriedade, validade: novaData || null });
     await App.graph._writeFile('demandas', arr);
     try { await registrarMovimentacao('Demanda', `${item.tipo} informado como renovado — ${d.clienteNome || ''} (demanda ${d.numero || ''})`, d.clienteId); } catch (e) {}
-    toast(`${item.tipo} registrado como renovado.`, 'success');
+    toast(`${item.tipo} registrado como renovado (histórico do SIMAF e extras).`, 'success');
     await verificarConclusaoDemanda(demandaId);
   } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
   await renderMinhasDemandas();
@@ -6586,6 +6643,7 @@ const DOCS_EMISSAO = [
   { tipo: 'anexoC',             label: 'Anexo C',             sub: 'Declaração (PDF)',             icon: 'bi-file-earmark-text',  acao: 'Gerar PDF', usaEndereco: true },
   { tipo: 'dsa',                label: 'DSA',                 sub: 'Segurança do Acervo (PDF)',    icon: 'bi-file-earmark-text',  acao: 'Gerar PDF', usaEndereco: true },
   { tipo: 'declResidencia5',    label: 'Declaração de residência 5 anos', sub: 'Histórico dos últimos 5 anos (PDF)', icon: 'bi-house-check', acao: 'Gerar PDF', usaEndereco: false },
+  { tipo: 'formCorrecaoCR',     label: 'Formulário solicitação Correção Vencimento CR', sub: 'Retificação da validade do CR (PDF)', icon: 'bi-calendar2-x', acao: 'Gerar PDF', usaEndereco: false },
 ];
 
 // true se o cliente tem um 2º endereço com conteúdo (logradouro ou cidade preenchidos)
@@ -6656,6 +6714,7 @@ function emitirDocCliente(tipo) {
   if (!c) { toast('Cliente não carregado.', 'warning'); return; }
   // A Declaração de residência 5 anos tem fluxo próprio (períodos + endereços adicionais)
   if (tipo === 'declResidencia5') { return abrirDeclResidencia5(c); }
+  if (tipo === 'formCorrecaoCR') { return abrirFormCorrecaoCR(c); }
   if (!_temSegundoEndereco(c)) { _executarEmissaoCliente(tipo, false); return; }
   const modal = document.createElement('div');
   modal.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,.5);z-index:9999;display:flex;align-items:center;justify-content:center';
@@ -6684,6 +6743,69 @@ async function _executarEmissaoCliente(tipo, usarEnd2) {
     if (tipo === 'dsa')        return await _gerarDSACliente(c, usarEnd2);
     if (tipo === 'procuracao') return await _gerarProcuracaoCliente(c, usarEnd2);
   } catch (e) { toast(e.message, 'error'); }
+}
+
+// ---- V6.25: FORMULÁRIO DE SOLICITAÇÃO DE RETIFICAÇÃO DA VALIDADE DO CR ----
+// Pede as 3 datas que não ficam no cadastro e monta o formulário com os dados do cliente.
+function abrirFormCorrecaoCR(c) {
+  document.getElementById('modal-form-cr')?.remove();
+  const m = document.createElement('div');
+  m.id = 'modal-form-cr';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  const valCad = normISO(c.DataValidadeCR || '') || '';
+  m.innerHTML = `<div style="background:#fff;border-radius:12px;padding:22px;max-width:440px;width:100%;box-shadow:0 8px 32px rgba(0,0,0,.2)">
+    <h3 style="margin:0 0 6px;font-size:16px"><i class="bi bi-calendar2-x me-2" style="color:var(--accent)"></i>Correção do vencimento do CR</h3>
+    <p style="font-size:12.5px;color:var(--text-muted);margin:0 0 14px">${esc(c.Title || '')} · CR ${esc(c.NumeroCR || '—')}. Informe as datas do formulário:</p>
+    <label style="font-size:13px;font-weight:600">Data de emissão do CR</label>
+    <input type="date" id="fcr-emissao" style="width:100%;box-sizing:border-box;margin:4px 0 10px" />
+    <label style="font-size:13px;font-weight:600">Validade que consta atualmente no sistema (PF)</label>
+    <input type="date" id="fcr-atual" style="width:100%;box-sizing:border-box;margin:4px 0 10px" />
+    <label style="font-size:13px;font-weight:600">Validade correta do CR</label>
+    <input type="date" id="fcr-correta" value="${esc(valCad)}" style="width:100%;box-sizing:border-box;margin:4px 0 4px" />
+    ${valCad ? `<div style="font-size:11.5px;color:var(--text-muted);margin-bottom:12px">Preenchida com a validade do cadastro do cliente (${fmtDate(valCad)}).</div>` : '<div style="margin-bottom:12px"></div>'}
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn btn-outline btn-sm" onclick="document.getElementById('modal-form-cr').remove()">Cancelar</button>
+      <button class="btn btn-primary btn-sm" id="fcr-gerar"><i class="bi bi-file-earmark-text me-1"></i>Gerar PDF</button>
+    </div></div>`;
+  m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+  document.body.appendChild(m);
+  m.querySelector('#fcr-gerar').onclick = () => {
+    const datas = { emissao: document.getElementById('fcr-emissao').value, atual: document.getElementById('fcr-atual').value, correta: document.getElementById('fcr-correta').value };
+    if (!datas.emissao || !datas.atual || !datas.correta) { toast('Preencha as três datas.', 'warning'); return; }
+    m.remove();
+    gerarFormCorrecaoCR(c, datas);
+  };
+}
+function gerarFormCorrecaoCR(c, datas) {
+  const tel = c.Celular || c.Telefone || '';
+  const linha = (rot, val) => `<tr><td class="rot">${rot}</td><td>${esc(val || '')}</td></tr>`;
+  const linhaLarga = (rot, val) => `<tr><td colspan="2"><strong>${rot}</strong> ${esc(val || '')}</td></tr>`;
+  const html = `
+    <table class="fcr">
+      <tr><td colspan="2" class="titulo">FORMULÁRIO DE SOLICITAÇÃO DE RETIFICAÇÃO DA VALIDADE DO CERTIFICADO DE REGISTRO (CR)</td></tr>
+      <tr><td colspan="2" class="sec">1. IDENTIFICAÇÃO DO REQUERENTE</td></tr>
+      ${linha('Nome completo', c.Title)}
+      ${linha('CPF', c.CPF ? fmtCPF(c.CPF) : '')}
+      ${linha('E-mail', c.Email)}
+      ${linha('Telefone', tel)}
+      <tr><td colspan="2" class="sec">2. DADOS DO CERTIFICADO DE REGISTRO</td></tr>
+      ${linha('Número do CR', c.NumeroCR)}
+      ${linhaLarga('Data de emissão do CR:', fmtDate(datas.emissao))}
+      ${linhaLarga('Validade que consta atualmente no sistema:', fmtDate(datas.atual))}
+      ${linhaLarga('Validade correta do CR:', fmtDate(datas.correta))}
+      <tr><td colspan="2" class="sec">3. ACESSO AO SISTEMA</td></tr>
+      <tr><td colspan="2"><strong>O requerente consegue acessar o Portal PF e realizar a solicitação de revalidação do CR?</strong></td></tr>
+      <tr><td colspan="2"><strong>( ) Sim</strong></td></tr>
+      <tr><td colspan="2"><strong>(X) Não. Anexar Print do erro no sistema PortalPF.</strong></td></tr>
+      <tr><td colspan="2" class="sec">5. DECLARAÇÃO DO REQUERENTE</td></tr>
+      <tr><td colspan="2"><strong>Declaro que as informações prestadas neste formulário são verdadeiras e que os documentos apresentados correspondem aos dados do meu Certificado de Registro.</strong></td></tr>
+      <tr><td colspan="2"><strong>Solicito a análise da divergência apontada e, caso constatada inconsistência cadastral, a adoção das providências necessárias à retificação da validade do meu CR no sistema, de modo a possibilitar a regularização de minha situação cadastral.</strong></td></tr>
+      ${linha('Local e data:', `${c.Cidade1 || ''}${c.Cidade1 ? ', ' : ''}${dataPorExtenso(hojeISO())}`)}
+      <tr><td class="rot">Assinatura do requerente:</td><td style="height:70px"></td></tr>
+    </table>`;
+  imprimirDocumento(html, 'Formulário — Correção do Vencimento do CR',
+    'body{margin:2cm 2cm;line-height:1.35} table.fcr{font-size:11pt;border:1px solid #999} table.fcr td{border:1px solid #bbb;padding:5px 8px;vertical-align:middle} ' +
+    'table.fcr td.rot{font-weight:bold;width:150px;white-space:nowrap} table.fcr td.titulo{font-size:20pt;font-weight:bold;line-height:1.15;padding:8px} table.fcr td.sec{font-weight:bold}');
 }
 
 // ---- DECLARAÇÃO DE RESIDÊNCIA (últimos 5 anos) ----
@@ -19746,7 +19868,7 @@ async function renderMinhasDemandas() {
             <div style="font-weight:600;font-size:13px;display:flex;align-items:center;gap:2px">${esc(item.tipo)}${obsBtn}</div>
             <div style="font-size:12px;color:var(--text-muted);margin-top:2px">
               ${TIPOS_SEM_PROCESSO_DEMANDA.includes(item.tipo) ? `${criados} de ${item.qtd} renovado(s) <span style="color:var(--text-muted)">(sem processo — renovar na página do cliente)</span>` : `${criados} de ${item.qtd} processo(s) criado(s)`} · ${valorTxt}
-              ${(item.renovados || []).length ? `<div class="demanda-renovados" style="font-size:11.5px;color:#166534">${item.renovados.map(r => `<i class="bi bi-check2 me-1"></i>Renovado em ${fmtDate(r.data)}${r.usuario ? ' por ' + esc(r.usuario) : ''}`).join('<br>')}</div>` : ''}
+              ${(item.renovados || []).length ? `<div class="demanda-renovados" style="font-size:11.5px;color:#166534">${item.renovados.map(r => `<i class="bi bi-check2 me-1"></i>Renovado em ${fmtDate(r.data)}${r.usuario ? ' por ' + esc(r.usuario) : ''}${r.propriedade ? ' · ' + esc(r.propriedade) : ''}${r.validade ? ' · vence ' + fmtDate(r.validade) : ''}`).join('<br>')}</div>` : ''}
               ${concluido ? '<span class="badge badge-green" style="margin-left:6px">Concluído</span>' : ''}
             </div>
           </div>
@@ -21082,7 +21204,7 @@ async function abrirAssistenteGerencial() {
             const pend = itensPendentesChecklist(p), r = cob[_chaveCobranca(p)];
             return `<div class="assist-ger-item" style="display:flex;gap:10px;align-items:center;padding:6px 8px;border:1px solid var(--border);border-radius:8px;margin-bottom:5px" title="${esc(pend.length ? 'Falta no checklist:\n• ' + pend.map(x => x.nome).join('\n• ') : 'Checklist completo')}">
               <input type="checkbox" class="chk-cobranca" data-id="${esc(String(p.id))}" ${r ? 'checked' : ''} />
-              <div style="flex:1;min-width:0;font-size:13px">${_linkCli(p.ClienteId, p.ClienteNome)} — ${_linkProc(p)}
+              <div style="flex:1;min-width:0;font-size:13px">${_linkCli(p.ClienteId, p.ClienteNome)} — ${_linkProc(p)}${g.chave === 'semprot' ? ` <span class="badge ${statusBadge(p.Status).cls} assist-ger-status" style="font-size:10.5px">${esc(p.Status || "")}</span>` : ''}
                 <div style="font-size:11.5px;color:var(--text-muted)">${pend.length ? `${pend.length} item(ns) pendente(s) no checklist` : 'Checklist completo'}<span class="cob-info" style="color:#16a34a;margin-left:6px">${fmtCob(r)}</span></div></div>
               <span class="badge" style="background:${dias >= 15 ? '#fee2e2' : '#f1f5f9'};color:${dias >= 15 ? '#991b1b' : '#334155'};white-space:nowrap">${_plDiasTxt(dias)}${g.sufixoDias || ''}</span></div>`;
           }).join('') : '<div style="font-size:12px;color:var(--text-muted);padding:2px 0 6px">Nenhum.</div>'}
