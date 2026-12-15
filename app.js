@@ -546,7 +546,7 @@ async function atualizarBadgesSidebar() {
     const minhasDemandas  = demandas.filter(d => d.operador === user && d.status === 'Aberta').length;
     const aguardandoDeleg = demandas.filter(d => d.status === 'Aguardando Delegação').length;
     // Apenas os processos da aba "A Protocolar" (sem protocolo e em status a protocolar)
-    const meusProcessos   = processos.filter(p => p.Responsavel === user && STATUS_A_PROTOCOLAR.includes(p.Status) && !processoTemProtocolo(p)).length;
+    const meusProcessos   = processos.filter(p => p.Responsavel === user && processoAProtocolar(p)).length;
     const gruPendentes    = processosGRUPendentes(processos).length;
     _setBadgeSidebar('badge-minhas-demandas',   minhasDemandas);
     _setBadgeSidebar('badge-meus-processos',    meusProcessos);
@@ -1391,9 +1391,23 @@ const PRIORIDADE_PROCESSO = {
   'Porte de Arma PF':                          17,
 };
 function prioridadeProcesso(p) {
+  if (p.Status === 'Restituído') return 0;                                            // V6.27: restituído = prioridade máxima
   if (typeof ehPrioridadeMaxima === 'function' && ehPrioridadeMaxima(p)) return 0;   // V6.22: escolhida pelo admin
   if (p.Restituido) return 1;
   return PRIORIDADE_PROCESSO[p.TipoProcesso] ?? 99;
+}
+// Ordem da fila: 1º os com status Restituído, 2º a prioridade máxima do admin, 3º os que já foram restituídos;
+// dentro de cada grupo vale a prioridade do tipo de processo e, no empate, a data de abertura.
+function grupoPrioridadeProcesso(p) {
+  if (p.Status === 'Restituído') return 0;
+  if (typeof ehPrioridadeMaxima === 'function' && ehPrioridadeMaxima(p)) return 1;
+  if (p.Restituido) return 2;
+  return 3;
+}
+function compararPrioridade(a, b) {
+  return grupoPrioridadeProcesso(a) - grupoPrioridadeProcesso(b)
+    || (PRIORIDADE_PROCESSO[a.TipoProcesso] ?? 99) - (PRIORIDADE_PROCESSO[b.TipoProcesso] ?? 99)
+    || (a.DataAbertura || '').localeCompare(b.DataAbertura || '');
 }
 const VALORES_PROCESSO = {
   'Aquisição de Arma SIGMA':                   940.00,
@@ -4427,8 +4441,8 @@ async function renderProcessosList() {
   }
 
   const contagensTab = {
-    aprotocolar:  processos.filter(p => STATUS_A_PROTOCOLAR.includes(p.Status) && !processoTemProtocolo(p)).length,
-    protocolados: processos.filter(p => STATUS_PROTOCOLADOS.includes(p.Status) || (processoTemProtocolo(p) && STATUS_A_PROTOCOLAR.includes(p.Status))).length,
+    aprotocolar:  processos.filter(p => processoAProtocolar(p)).length,
+    protocolados: processos.filter(p => processoProtocoladoAba(p)).length,
     futuro:       processos.filter(p => p.Status === 'Processo Futuro').length,
     todos:        processos.length,
   };
@@ -4513,8 +4527,8 @@ function aplicarFiltrosProcessos() {
   const r = document.getElementById('filtro-responsavel')?.value || '';
   const tab = window._processosTab || 'aprotocolar';
   let lista = window._processos_filtro || [];
-  if (tab === 'aprotocolar')       lista = lista.filter(p => STATUS_A_PROTOCOLAR.includes(p.Status) && !processoTemProtocolo(p));
-  else if (tab === 'protocolados') lista = lista.filter(p => STATUS_PROTOCOLADOS.includes(p.Status) || (processoTemProtocolo(p) && STATUS_A_PROTOCOLAR.includes(p.Status)));
+  if (tab === 'aprotocolar')       lista = lista.filter(p => processoAProtocolar(p));
+  else if (tab === 'protocolados') lista = lista.filter(p => processoProtocoladoAba(p));
   else if (tab === 'futuro')       lista = lista.filter(p => p.Status === 'Processo Futuro');
   if (q) lista = lista.filter(p => (p.ClienteNome||'').toLowerCase().includes(q) || (p.TipoProcesso||'').toLowerCase().includes(q));
   if (s) lista = lista.filter(p => p.Status === s);
@@ -4812,6 +4826,10 @@ function imprimirConsultaProcessos() {
 // ============================================================
 const STATUS_A_PROTOCOLAR = ['Parado', 'Aguardando Documentos', 'A Protocolar', 'Aguardando Pagamento GRU', 'Aguardando Assinatura', 'Aguardando Protocolo (email)', 'Restituído'];
 const STATUS_PROTOCOLADOS = ['Pronto para Análise', 'Em análise', 'Em Análise (Email)', 'Em Deferimento'];
+// Aba "A Protocolar": status a protocolar SEM número de protocolo.
+// V6.27: processo com status Restituído volta para "A Protocolar" mesmo tendo protocolo (precisa ser refeito).
+function processoAProtocolar(p) { return !!p && (p.Status === 'Restituído' || (STATUS_A_PROTOCOLAR.includes(p.Status) && !processoTemProtocolo(p))); }
+function processoProtocoladoAba(p) { return !!p && !processoAProtocolar(p) && (STATUS_PROTOCOLADOS.includes(p.Status) || (processoTemProtocolo(p) && STATUS_A_PROTOCOLAR.includes(p.Status))); }
 const MEUS_PROCESSOS_TABS = [
   { key: 'aprotocolar',  label: 'A Protocolar' },
   { key: 'protocolados', label: 'Protocolados' },
@@ -4854,8 +4872,9 @@ async function renderMeusProcessos(tab = 'aprotocolar') {
   // Só o NÚMERO DE PROTOCOLO tira de "A Protocolar" e passa para "Protocolados".
   // (GRU paga sozinha não conta — o processo pode ter GRU paga e ainda não estar protocolado.)
   const temProtocolo  = p => processoTemProtocolo(p);
-  const isAProtocolar = p => STATUS_A_PROTOCOLAR.includes(p.Status) && !temProtocolo(p);
-  const isProtocolado = p => STATUS_PROTOCOLADOS.includes(p.Status) || (temProtocolo(p) && STATUS_A_PROTOCOLAR.includes(p.Status));
+  // V6.27: Restituído fica em "A Protocolar" (mesmo com protocolo), no topo da fila
+  const isAProtocolar = processoAProtocolar;
+  const isProtocolado = processoProtocoladoAba;
 
   let meus;
   if (tab === 'protocolados') {
@@ -4867,7 +4886,7 @@ async function renderMeusProcessos(tab = 'aprotocolar') {
   } else {
     tab = 'aprotocolar';
     meus = doUsuario.filter(isAProtocolar);
-    meus.sort((a, b) => prioridadeProcesso(a) - prioridadeProcesso(b) || (a.DataAbertura||'').localeCompare(b.DataAbertura||''));
+    meus.sort(compararPrioridade);
   }
 
   const contagens = {
@@ -19197,9 +19216,9 @@ function _cardResumoOperador(op, processos, demandas, orcamentos, opts = {}) {
   };
   const demandasArr     = demandas.filter(d => d.operador === op && d.status === 'Aberta');
   // Mesma regra da janela (olhinho): processo com número de protocolo já conta como protocolado
-  const aProtocolarArr  = processos.filter(p => p.Responsavel === op && STATUS_A_PROTOCOLAR.includes(p.Status) && !processoTemProtocolo(p));
+  const aProtocolarArr  = processos.filter(p => p.Responsavel === op && processoAProtocolar(p));
   const futuroArr       = processos.filter(p => p.Responsavel === op && p.Status === 'Processo Futuro');
-  const protocoladosArr = processos.filter(p => p.Responsavel === op && (STATUS_PROTOCOLADOS.includes(p.Status) || (processoTemProtocolo(p) && STATUS_A_PROTOCOLAR.includes(p.Status))));
+  const protocoladosArr = processos.filter(p => p.Responsavel === op && (processoProtocoladoAba(p)));
   const valorTotalOp = demandasArr.reduce((s, d) => s + valorDemanda(d), 0)
     + somaProc(aProtocolarArr) + somaProc(futuroArr) + somaProc(protocoladosArr);
   const extraDemandasOp = demandasArr.reduce((s, d) => s + extraDemanda(d), 0);
@@ -19422,10 +19441,10 @@ function abrirModalProcessosOperador(operador, filtro) {
     lista = processos.filter(p => p.Responsavel === operador && p.Status === 'Processo Futuro');
     tituloFiltro = 'Futuro';
   } else if (filtro === 'protocolados') {
-    lista = processos.filter(p => p.Responsavel === operador && (STATUS_PROTOCOLADOS.includes(p.Status) || (processoTemProtocolo(p) && STATUS_A_PROTOCOLAR.includes(p.Status))));
+    lista = processos.filter(p => p.Responsavel === operador && (processoProtocoladoAba(p)));
     tituloFiltro = 'Protocolados';
   } else {
-    lista = processos.filter(p => p.Responsavel === operador && STATUS_A_PROTOCOLAR.includes(p.Status) && !processoTemProtocolo(p));
+    lista = processos.filter(p => p.Responsavel === operador && processoAProtocolar(p));
     tituloFiltro = 'A Protocolar';
   }
   document.getElementById('modal-processos-operador')?.remove();
@@ -20737,9 +20756,8 @@ async function salvarPrioridadeMaximaPainel(op) {
 
 // ---------- Ajudantes de processo ----------
 function ordenarPorPrioridade(lista) {
-  return lista.slice().sort((a, b) => prioridadeProcesso(a) - prioridadeProcesso(b) || (a.DataAbertura || '').localeCompare(b.DataAbertura || ''));
+  return lista.slice().sort(compararPrioridade);
 }
-function processoAProtocolar(p) { return STATUS_A_PROTOCOLAR.includes(p.Status) && !processoTemProtocolo(p); }
 function itensPendentesChecklist(p) {
   try { return (JSON.parse(p.ChecklistJSON || '[]') || []).filter(i => i && i.nome && !i.concluido); } catch (e) { return []; }
 }
@@ -21027,26 +21045,30 @@ async function renderPainelGerencial() {
     const porOp = RESPONSAVEIS.map(o => ({ o, p: ordenarPorPrioridade(processos.filter(x => x.Responsavel === o && processoAProtocolar(x)))[0] })).filter(x => x.p);
     topoHtml = porOp.length ? porOp.map(({ o, p }) => `<div style="display:flex;gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--border);font-size:13px">
         <span class="badge badge-blue" style="min-width:70px;text-align:center">${esc(o)}</span>
-        <div style="min-width:0;flex:1">${_linkProc(p)} — ${_linkCli(p.ClienteId, p.ClienteNome)} ${ehPrioridadeMaxima(p) ? badgePrioridadeMaximaHtml(p) : ''}</div>
+        <div style="min-width:0;flex:1">${_linkProc(p)} — ${_linkCli(p.ClienteId, p.ClienteNome)} ${p.Status === 'Restituído' ? '' : ehPrioridadeMaxima(p) ? badgePrioridadeMaximaHtml(p) : ''}</div>
         <span class="badge ${statusBadge(p.Status).cls}">${esc(statusBadge(p.Status).txt)}</span></div>`).join('')
       : '<div style="color:var(--text-muted);font-size:13px">Nenhum processo a protocolar.</div>';
   } else if (fila.length) {
     const p = fila[0], pend = itensPendentesChecklist(p), r = _prioMaxReg(p.Responsavel) || {};
     const outrosMax = ehPrioridadeMaxima(p) ? fila.slice(1).filter(x => ehPrioridadeMaxima(x) && x.Responsavel === p.Responsavel) : [];
-    topoHtml = `<div id="painel-top-processo" ${ehPrioridadeMaxima(p) ? 'class="painel-top-max"' : ''}>
-      ${ehPrioridadeMaxima(p) ? `<div style="background:#f59e0b;color:#fff;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:700;margin-bottom:8px"><i class="bi bi-lightning-charge-fill me-1"></i>Prioridade máxima${r.definidoPor ? ' — definida por ' + esc(r.definidoPor) : ''}</div>` : ''}
+    const restAberto = p.Status === 'Restituído', ultRest = restAberto ? restituicoesDoProcesso(p).slice(-1)[0] : null;
+    const outrosRest = restAberto ? fila.slice(1).filter(x => x.Status === 'Restituído') : [];
+    topoHtml = `<div id="painel-top-processo" class="${restAberto ? 'painel-top-restituido' : ehPrioridadeMaxima(p) ? 'painel-top-max' : ''}">
+      ${restAberto ? `<div style="background:#9333ea;color:#fff;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:700;margin-bottom:8px"><i class="bi bi-arrow-return-left me-1"></i>Restituído — prioridade máxima</div>` : ehPrioridadeMaxima(p) ? `<div style="background:#f59e0b;color:#fff;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:700;margin-bottom:8px"><i class="bi bi-lightning-charge-fill me-1"></i>Prioridade máxima${r.definidoPor ? ' — definida por ' + esc(r.definidoPor) : ''}</div>` : ''}
       <div style="font-size:16px;font-weight:700">${_linkProc(p)}</div>
       <div style="font-size:13px;margin-top:2px">${_linkCli(p.ClienteId, p.ClienteNome)}${infoArmaLocalProcesso(p) ? ` <span style="color:var(--text-muted)">· ${esc(infoArmaLocalProcesso(p))}</span>` : ''}</div>
       <div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap"><span class="badge ${statusBadge(p.Status).cls}">${esc(statusBadge(p.Status).txt)}</span>${admin ? `<span class="badge badge-blue">${esc(p.Responsavel || '')}</span>` : ''}<span style="font-size:12px;color:var(--text-muted)">${_plDiasTxt(diasNoStatus(p))} neste status</span></div>
+      ${ultRest && ultRest.motivo ? `<div style="font-size:12px;color:#6b21a8;margin-top:8px"><strong>Motivo da restituição:</strong> ${esc(ultRest.motivo)}</div>` : ''}
       ${pend.length ? `<div style="font-size:12px;color:#374151;margin-top:8px"><strong>Falta no checklist:</strong> ${pend.map(i => esc(i.nome)).join(', ')}</div>` : '<div style="font-size:12px;color:var(--success);margin-top:8px"><i class="bi bi-check-circle-fill me-1"></i>Checklist completo</div>'}
       <button class="btn btn-primary btn-sm" style="margin-top:10px" onclick="navigate('processos/detalhe',{id:'${escJs(String(p.id))}'})"><i class="bi bi-box-arrow-up-right me-1"></i>Abrir processo</button>
+      ${outrosRest.length ? `<div id="painel-top-outros-rest" style="margin-top:10px;padding-top:8px;border-top:1px dashed #d8b4fe;font-size:12px"><strong style="color:#7e22ce"><i class="bi bi-arrow-return-left me-1"></i>Também restituídos (próximos da fila):</strong> ${outrosRest.map(x => `${_linkProc(x)} — ${_linkCli(x.ClienteId, x.ClienteNome)}`).join(' · ')}</div>` : ''}
       ${outrosMax.length ? `<div id="painel-top-outros" style="margin-top:10px;padding-top:8px;border-top:1px dashed #fcd34d;font-size:12px"><strong style="color:#b45309"><i class="bi bi-lightning-charge-fill me-1"></i>Também com prioridade máxima:</strong> ${outrosMax.map(x => `${_linkProc(x)}${infoArmaLocalProcesso(x) ? ` <span style="color:var(--text-muted)">(${esc(infoArmaLocalProcesso(x))})</span>` : ''}`).join(' · ')}</div>` : ''}
     </div>`;
   } else topoHtml = '<div style="color:var(--text-muted);font-size:13px"><i class="bi bi-check2-circle me-1"></i>Nenhum processo a protocolar. Tudo em dia!</div>';
 
   // Admin vendo um operador: escolher a prioridade máxima dele (1 cliente, 1 ou mais processos)
   const prioAdminHtml = (admin && op) ? (() => {
-    const lista = ordenarPorPrioridade(processos.filter(x => x.Responsavel === op && processoAProtocolar(x)));
+    const lista = ordenarPorPrioridade(processos.filter(x => x.Responsavel === op && processoAProtocolar(x) && x.Status !== 'Restituído'));
     const atuais = lista.filter(ehPrioridadeMaxima);
     window._painelPrio = { op, lista };
     const clientes = [];
@@ -21491,7 +21513,17 @@ async function verificarInformativos() {
   let lidos = {};
   try { const r = await App.graph._readFile(arq); lidos = (r && !Array.isArray(r) && typeof r === 'object') ? r : {}; } catch (e) { return; }
   for (const inf of ativos.filter(i => !lidos[i.id])) {
-    await mostrarInformativo(inf);
+    const respostas = await mostrarInformativo(inf);
+    // V6.27: respostas das perguntas ficam num arquivo por usuário (ninguém apaga a resposta do outro)
+    if (respostas && typeof respostas === 'object' && Object.keys(respostas).length) {
+      try {
+        const arqR = 'informativos_respostas_' + slugUsuario(user);
+        const r = await App.graph._readFile(arqR).catch(() => ({}));
+        const atualR = (r && !Array.isArray(r) && typeof r === 'object') ? r : {};
+        atualR[inf.id] = { em: Date.now(), usuario: user, respostas };
+        await App.graph._writeFile(arqR, atualR);
+      } catch (e) { console.error('respostas do informativo:', e); }
+    }
     try {
       const r = await App.graph._readFile(arq).catch(() => ({}));
       const atual = (r && !Array.isArray(r) && typeof r === 'object') ? r : {};
@@ -21500,7 +21532,21 @@ async function verificarInformativos() {
     } catch (e) {}
   }
 }
+// V6.27: perguntas do informativo — tipo 'escolha' (uma resposta), 'varias' (várias respostas) ou 'texto' (campo livre)
+const INF_TIPOS_PERGUNTA = { escolha: 'Múltipla escolha — uma resposta', varias: 'Múltipla escolha — várias respostas', texto: 'Campo de texto (feedback / sugestão)' };
+function perguntasInformativo(inf) {
+  return (Array.isArray(inf && inf.perguntas) ? inf.perguntas : []).filter(q => q && q.id && q.enunciado && INF_TIPOS_PERGUNTA[q.tipo]);
+}
+function _infPerguntaRespHtml(q, k) {
+  const titulo = `<div style="font-weight:600;font-size:14px;margin-bottom:6px">${k + 1}. ${esc(q.enunciado)}${q.obrigatoria ? ' <span style="color:#dc2626" title="Obrigatória">*</span>' : ' <span style="font-weight:400;font-size:12px;color:var(--text-muted)">(opcional)</span>'}</div>`;
+  let campo;
+  if (q.tipo === 'texto') campo = `<textarea id="infq-${k}" rows="3" placeholder="Escreva aqui..." style="width:100%;box-sizing:border-box;font-family:inherit;font-size:13.5px"></textarea>`;
+  else campo = (q.opcoes || []).map(o => `<label style="display:flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer;margin:0 0 5px"><input type="${q.tipo === 'varias' ? 'checkbox' : 'radio'}" name="infq-${k}" value="${esc(o)}" /> ${esc(o)}</label>`).join('')
+    + (q.tipo === 'varias' ? '<div style="font-size:11.5px;color:var(--text-muted)">Pode marcar mais de uma.</div>' : '');
+  return `<div class="inf-pergunta" data-id="${esc(q.id)}" data-tipo="${esc(q.tipo)}" style="margin-bottom:14px">${titulo}${campo}</div>`;
+}
 function mostrarInformativo(inf) {
+  const perguntas = perguntasInformativo(inf);
   return new Promise(resolve => {
     document.getElementById('modal-informativo')?.remove();
     const m = document.createElement('div');
@@ -21512,15 +21558,40 @@ function mostrarInformativo(inf) {
         <h3 style="margin:4px 0 0;font-size:18px" id="informativo-titulo">${esc(inf.titulo || 'Informativo')}</h3>
         <div style="font-size:12px;color:var(--text-muted);margin-top:2px">${inf.criadoPor ? esc(inf.criadoPor) + ' · ' : ''}${inf.criadoEm ? new Date(inf.criadoEm).toLocaleDateString('pt-BR') : ''}</div>
       </div>
-      <div style="padding:16px 22px;overflow-y:auto;flex:1;font-size:14px;line-height:1.55;white-space:pre-wrap" id="informativo-texto">${esc(inf.texto || '')}</div>
-      <div style="padding:12px 22px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px">
+      <div style="padding:16px 22px;overflow-y:auto;flex:1">
+        ${inf.texto ? `<div style="font-size:14px;line-height:1.55;white-space:pre-wrap" id="informativo-texto">${esc(inf.texto)}</div>` : ''}
+        ${perguntas.length ? `<div id="informativo-perguntas" style="${inf.texto ? 'margin-top:16px;padding-top:12px;border-top:1px dashed var(--border)' : ''}">${perguntas.map((q, k) => _infPerguntaRespHtml(q, k)).join('')}</div>` : ''}
+      </div>
+      <div style="padding:12px 22px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
         <label style="display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:600;cursor:pointer;margin:0"><input type="checkbox" id="informativo-li" /> Li o informativo</label>
-        <button class="btn btn-primary" id="informativo-fechar" disabled>Fechar</button>
+        <span id="informativo-falta" style="font-size:12px;color:#b45309;flex:1;text-align:right"></span>
+        <button class="btn btn-primary" id="informativo-fechar" disabled>${perguntas.length ? '<i class="bi bi-send me-1"></i>Enviar respostas e fechar' : 'Fechar'}</button>
       </div></div>`;
     document.body.appendChild(m);
-    const chk = m.querySelector('#informativo-li'), btn = m.querySelector('#informativo-fechar');
-    chk.onchange = () => { btn.disabled = !chk.checked; };
-    btn.onclick = () => { if (!chk.checked) return; m.remove(); resolve(true); };
+    const chk = m.querySelector('#informativo-li'), btn = m.querySelector('#informativo-fechar'), falta = m.querySelector('#informativo-falta');
+    const coletar = () => {
+      const resp = {}, faltam = [];
+      perguntas.forEach((q, k) => {
+        let v;
+        if (q.tipo === 'varias') v = [...m.querySelectorAll(`input[name="infq-${k}"]:checked`)].map(x => x.value);
+        else if (q.tipo === 'escolha') v = (m.querySelector(`input[name="infq-${k}"]:checked`) || {}).value || '';
+        else v = ((m.querySelector(`#infq-${k}`) || {}).value || '').trim();
+        const vazio = Array.isArray(v) ? !v.length : !v;
+        if (!vazio) resp[q.id] = v;
+        else if (q.obrigatoria) faltam.push(k + 1);
+      });
+      return { resp, faltam };
+    };
+    const atualizar = () => {
+      const { faltam } = coletar();
+      falta.textContent = faltam.length ? `Responda: pergunta${faltam.length > 1 ? 's' : ''} ${faltam.join(', ')}` : '';
+      btn.disabled = !chk.checked || faltam.length > 0;
+    };
+    chk.onchange = atualizar;
+    m.addEventListener('input', atualizar);
+    m.querySelectorAll('.inf-pergunta input').forEach(x => x.addEventListener('change', atualizar));
+    atualizar();
+    btn.onclick = () => { const { resp, faltam } = coletar(); if (!chk.checked || faltam.length) return; m.remove(); resolve(perguntas.length ? resp : true); };
   });
 }
 
@@ -21585,6 +21656,7 @@ async function renderConfigInformativos(editarId) {
   try { const r = await App.graph._readFile('informativos'); lista = Array.isArray(r) ? r : []; } catch (e) { toast(e.message, 'error'); }
   window._informativos = lista;
   const ed = editarId ? lista.find(i => i.id === editarId) : null;
+  window._infEdit = { perguntas: JSON.parse(JSON.stringify((ed && Array.isArray(ed.perguntas)) ? ed.perguntas : [])) };
   const ordenada = lista.slice().sort((a, b) => (b.criadoEm || 0) - (a.criadoEm || 0));
   el.innerHTML = `
     <button class="btn btn-ghost btn-sm" style="margin-bottom:12px" onclick="renderConfiguracoes('menu')"><i class="bi bi-arrow-left me-1"></i>Voltar</button>
@@ -21593,7 +21665,18 @@ async function renderConfigInformativos(editarId) {
       <div class="card-body">
         <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">O informativo aparece logo depois do login de cada usuário (menos de quem escreveu). A pessoa precisa marcar "Li o informativo" para fechar, e a leitura fica registrada aqui.</p>
         <input id="inf-titulo" placeholder="Título" value="${esc(ed ? ed.titulo || '' : '')}" style="width:100%;margin-bottom:8px" />
-        <textarea id="inf-texto" rows="6" placeholder="Texto do informativo" style="width:100%;box-sizing:border-box;font-family:inherit">${esc(ed ? ed.texto || '' : '')}</textarea>
+        <textarea id="inf-texto" rows="6" placeholder="Texto do informativo (pode ficar vazio se houver perguntas)" style="width:100%;box-sizing:border-box;font-family:inherit">${esc(ed ? ed.texto || '' : '')}</textarea>
+        <div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+            <div style="font-weight:700;font-size:13.5px"><i class="bi bi-ui-checks me-1" style="color:#1d4ed8"></i>Perguntas <span style="font-weight:400;font-size:12px;color:var(--text-muted)">(opcional — para pesquisas, feedback e sugestões)</span></div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button class="btn btn-outline btn-sm" id="inf-add-escolha" onclick="infAddPergunta('escolha')"><i class="bi bi-list-check me-1"></i>Múltipla escolha</button>
+              <button class="btn btn-outline btn-sm" id="inf-add-texto" onclick="infAddPergunta('texto')"><i class="bi bi-chat-left-text me-1"></i>Campo de texto</button>
+            </div>
+          </div>
+          <div id="inf-perguntas">${_infPerguntasEditHtml()}</div>
+          ${ed ? '<div style="font-size:11.5px;color:#92400e;margin-top:4px"><i class="bi bi-info-circle me-1"></i>Quem já leu este informativo não verá as perguntas novas. Para perguntar a todos, publique um informativo novo.</div>' : ''}
+        </div>
         <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px">
           ${ed ? `<button class="btn btn-outline" onclick="renderConfigInformativos()">Cancelar</button>` : ''}
           <button class="btn btn-primary" id="inf-salvar" onclick="salvarInformativo('${ed ? escJs(ed.id) : ''}')"><i class="bi bi-send me-1"></i>${ed ? 'Salvar alterações' : 'Publicar'}</button>
@@ -21607,24 +21690,32 @@ async function renderConfigInformativos(editarId) {
             <div style="font-size:12px;color:var(--text-muted)">${esc(i.criadoPor || '')} · ${i.criadoEm ? new Date(i.criadoEm).toLocaleString('pt-BR') : ''}</div></div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button class="btn btn-outline btn-sm" onclick="verLeiturasInformativo('${escJs(i.id)}')"><i class="bi bi-eye me-1"></i>Quem leu</button>
+            ${perguntasInformativo(i).length ? `<button class="btn btn-outline btn-sm btn-inf-respostas" style="color:#1d4ed8;border-color:#93c5fd" onclick="verRespostasInformativo('${escJs(i.id)}')"><i class="bi bi-bar-chart-line me-1"></i>Respostas</button>` : ''}
             <button class="btn btn-outline btn-sm" onclick="renderConfigInformativos('${escJs(i.id)}')"><i class="bi bi-pencil"></i></button>
             <button class="btn btn-outline btn-sm" onclick="alternarInformativo('${escJs(i.id)}')">${i.ativo === false ? 'Ativar' : 'Desativar'}</button>
           </div></div>
         <div style="font-size:13px;white-space:pre-wrap;margin-top:6px;color:#374151;max-height:80px;overflow:hidden">${esc(i.texto || '')}</div>
-        <div id="inf-leituras-${esc(i.id)}"></div></div>`).join('') : '<div class="empty-state" style="padding:24px"><p>Nenhum informativo publicado.</p></div>'}</div></div>`;
+        ${perguntasInformativo(i).length ? `<div style="font-size:12px;color:#1d4ed8;margin-top:4px"><i class="bi bi-ui-checks me-1"></i>${perguntasInformativo(i).length} pergunta(s)</div>` : ''}
+        <div id="inf-leituras-${esc(i.id)}"></div><div id="inf-respostas-${esc(i.id)}"></div></div>`).join('') : '<div class="empty-state" style="padding:24px"><p>Nenhum informativo publicado.</p></div>'}</div></div>`;
 }
 async function salvarInformativo(id) {
   const titulo = (document.getElementById('inf-titulo')?.value || '').trim();
   const texto = (document.getElementById('inf-texto')?.value || '').trim();
-  if (!titulo || !texto) { toast('Preencha o título e o texto.', 'warning'); return; }
+  const perguntas = _infColetarPerguntas();
+  if (!titulo || (!texto && !perguntas.length)) { toast('Preencha o título e o texto (ou adicione perguntas).', 'warning'); return; }
+  for (let k = 0; k < perguntas.length; k++) {
+    const q = perguntas[k];
+    if (!q.enunciado) { toast(`Escreva o enunciado da pergunta ${k + 1}.`, 'warning'); return; }
+    if (q.tipo !== 'texto' && q.opcoes.length < 2) { toast(`A pergunta ${k + 1} precisa de pelo menos 2 opções (uma por linha).`, 'warning'); return; }
+  }
   const ok = await confirmarModal({ titulo: id ? 'Salvar alterações?' : 'Publicar informativo?', mensagem: id ? 'Quem ainda não leu verá a versão nova.' : 'O informativo aparecerá para todos os usuários no próximo login.', okLabel: id ? 'Salvar' : 'Publicar', icone: 'bi-megaphone' });
   if (!ok) return;
   showLoading();
   try {
     const r = await App.graph._readFile('informativos').catch(() => []);
     const lista = Array.isArray(r) ? r : [];
-    if (id) { const it = lista.find(i => i.id === id); if (it) { it.titulo = titulo; it.texto = texto; it.alteradoEm = Date.now(); it.alteradoPor = getCurrentUserName(); } }
-    else lista.push({ id: 'inf' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), titulo, texto, ativo: true, criadoPor: getCurrentUserName(), criadoEm: Date.now() });
+    if (id) { const it = lista.find(i => i.id === id); if (it) { it.titulo = titulo; it.texto = texto; it.perguntas = perguntas; it.alteradoEm = Date.now(); it.alteradoPor = getCurrentUserName(); } }
+    else lista.push({ id: 'inf' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), titulo, texto, perguntas, ativo: true, criadoPor: getCurrentUserName(), criadoEm: Date.now() });
     await App.graph._writeFile('informativos', lista);
     try { await registrarMovimentacao('Informativo', `${id ? 'Alterado' : 'Publicado'}: ${titulo}`); } catch (e) {}
     toast(id ? 'Informativo alterado.' : 'Informativo publicado.', 'success');
@@ -21654,6 +21745,91 @@ async function verLeiturasInformativo(id) {
   box.innerHTML = `<div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px">${usuarios.map((u, k) => lidos[k]
     ? `<span class="badge inf-leu" style="background:#dcfce7;color:#166534"><i class="bi bi-check2 me-1"></i>${esc(u)} — ${new Date(lidos[k]).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>`
     : `<span class="badge inf-nao-leu" style="background:#fee2e2;color:#991b1b">${esc(u)} — ainda não leu</span>`).join('')}</div>`;
+}
+
+// ---------- V6.27: editor das perguntas do informativo ----------
+function _infPerguntasEditHtml() {
+  const qs = (window._infEdit && window._infEdit.perguntas) || [];
+  if (!qs.length) return '<div style="font-size:12px;color:var(--text-muted)">Nenhuma pergunta. Use os botões acima para adicionar.</div>';
+  return qs.map((q, k) => `<div class="inf-q-edit" data-k="${k}" style="border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:8px;background:#f8fafc">
+    <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap">
+      <strong style="font-size:13px">${k + 1}.</strong>
+      <select class="inf-q-tipo" style="font-size:12.5px;flex:1;min-width:200px" onchange="infAtualizarPerguntas()">${Object.entries(INF_TIPOS_PERGUNTA).map(([v, t]) => `<option value="${v}" ${q.tipo === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <label style="display:flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;margin:0"><input type="checkbox" class="inf-q-obrig" ${q.obrigatoria ? 'checked' : ''} /> Obrigatória</label>
+      <button class="btn btn-ghost btn-sm" title="Subir" onclick="infMoverPergunta(${k},-1)" ${k === 0 ? 'disabled' : ''}><i class="bi bi-arrow-up"></i></button>
+      <button class="btn btn-ghost btn-sm" title="Descer" onclick="infMoverPergunta(${k},1)" ${k === qs.length - 1 ? 'disabled' : ''}><i class="bi bi-arrow-down"></i></button>
+      <button class="btn btn-ghost btn-sm inf-q-remover" title="Remover" style="color:#dc2626" onclick="infRemoverPergunta(${k})"><i class="bi bi-trash"></i></button>
+    </div>
+    <input class="inf-q-enunciado" placeholder="Pergunta (ex.: O que achou da nova página do Painel?)" value="${esc(q.enunciado || '')}" style="width:100%;box-sizing:border-box;margin-bottom:6px" />
+    ${q.tipo === 'texto' ? '<div style="font-size:11.5px;color:var(--text-muted)">A pessoa escreve a resposta livremente.</div>'
+      : `<textarea class="inf-q-opcoes" rows="${Math.max(3, (q.opcoes || []).length + 1)}" placeholder="Opções — uma por linha" style="width:100%;box-sizing:border-box;font-family:inherit;font-size:13px">${esc((q.opcoes || []).join('\n'))}</textarea>`}
+  </div>`).join('');
+}
+// Lê o que está digitado na tela para o estado (antes de redesenhar ou salvar)
+function _infColetarPerguntas() {
+  const est = window._infEdit || (window._infEdit = { perguntas: [] });
+  document.querySelectorAll('#inf-perguntas .inf-q-edit').forEach(div => {
+    const q = est.perguntas[Number(div.dataset.k)]; if (!q) return;
+    q.tipo = div.querySelector('.inf-q-tipo').value;
+    q.obrigatoria = div.querySelector('.inf-q-obrig').checked;
+    q.enunciado = div.querySelector('.inf-q-enunciado').value.trim();
+    const op = div.querySelector('.inf-q-opcoes');
+    if (op) q.opcoes = [...new Set(op.value.split('\n').map(x => x.trim()).filter(Boolean))];
+  });
+  est.perguntas.forEach(q => { if (q.tipo === 'texto') q.opcoes = []; else if (!Array.isArray(q.opcoes)) q.opcoes = []; });
+  return est.perguntas.map(q => ({ id: q.id, tipo: q.tipo, enunciado: (q.enunciado || '').trim(), opcoes: q.opcoes || [], obrigatoria: !!q.obrigatoria }));
+}
+function _infRedesenharPerguntas() { const box = document.getElementById('inf-perguntas'); if (box) box.innerHTML = _infPerguntasEditHtml(); }
+function infAtualizarPerguntas() { _infColetarPerguntas(); _infRedesenharPerguntas(); }
+function infAddPergunta(tipo) {
+  _infColetarPerguntas();
+  window._infEdit.perguntas.push({ id: 'q' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), tipo, enunciado: '', opcoes: [], obrigatoria: tipo !== 'texto' });
+  _infRedesenharPerguntas();
+  const ult = document.querySelectorAll('#inf-perguntas .inf-q-enunciado'); if (ult.length) ult[ult.length - 1].focus();
+}
+function infRemoverPergunta(k) { _infColetarPerguntas(); window._infEdit.perguntas.splice(k, 1); _infRedesenharPerguntas(); }
+function infMoverPergunta(k, d) {
+  _infColetarPerguntas();
+  const qs = window._infEdit.perguntas, j = k + d;
+  if (j < 0 || j >= qs.length) return;
+  [qs[k], qs[j]] = [qs[j], qs[k]];
+  _infRedesenharPerguntas();
+}
+// Resultado das perguntas: contagem por opção (com quem marcou) e as respostas de texto
+async function verRespostasInformativo(id) {
+  const box = document.getElementById('inf-respostas-' + id);
+  if (!box) return;
+  if (box.innerHTML) { box.innerHTML = ''; return; }
+  const inf = (window._informativos || []).find(i => i.id === id) || {};
+  const perguntas = perguntasInformativo(inf);
+  box.innerHTML = '<div style="font-size:12px;color:var(--text-muted);margin-top:8px">Carregando…</div>';
+  const usuarios = RESPONSAVEIS.filter(u => u !== inf.criadoPor);
+  const regs = await Promise.all(usuarios.map(u => App.graph._readFile('informativos_respostas_' + slugUsuario(u)).then(r => (r && !Array.isArray(r)) ? r[id] || null : null).catch(() => null)));
+  const resp = usuarios.map((u, k) => ({ u, r: regs[k] })).filter(x => x.r && x.r.respostas);
+  const faltam = usuarios.filter((u, k) => !(regs[k] && regs[k].respostas));
+  const blocos = perguntas.map((q, n) => {
+    const valores = resp.map(x => ({ u: x.u, v: x.r.respostas[q.id] })).filter(x => x.v !== undefined && x.v !== '' && !(Array.isArray(x.v) && !x.v.length));
+    let corpo;
+    if (q.tipo === 'texto') {
+      corpo = valores.length ? valores.map(x => `<div class="inf-resp-texto" style="font-size:13px;padding:6px 8px;background:#f8fafc;border-left:3px solid #93c5fd;border-radius:4px;margin-bottom:4px"><strong>${esc(x.u)}:</strong> <span style="white-space:pre-wrap">${esc(String(x.v))}</span></div>`).join('')
+        : '<div style="font-size:12px;color:var(--text-muted)">Sem respostas.</div>';
+    } else {
+      const total = valores.length || 1;
+      const extras = [...new Set(valores.flatMap(x => [].concat(x.v)).filter(v => !(q.opcoes || []).includes(v)))];   // opção removida depois de respondida
+      corpo = [...(q.opcoes || []), ...extras].map(o => {
+        const quem = valores.filter(x => [].concat(x.v).includes(o)).map(x => x.u);
+        const pct = Math.round(quem.length * 100 / total);
+        return `<div class="inf-resp-opcao" data-opcao="${esc(o)}" data-n="${quem.length}" style="margin-bottom:6px">
+          <div style="display:flex;justify-content:space-between;font-size:13px"><span>${esc(o)}</span><strong>${quem.length} (${valores.length ? pct : 0}%)</strong></div>
+          <div style="height:7px;background:#e2e8f0;border-radius:4px;overflow:hidden"><div style="height:100%;width:${valores.length ? pct : 0}%;background:#3b82f6"></div></div>
+          ${quem.length ? `<div style="font-size:11.5px;color:var(--text-muted)">${quem.map(esc).join(', ')}</div>` : ''}</div>`;
+      }).join('');
+    }
+    return `<div class="inf-resp-pergunta" style="margin-top:10px"><div style="font-weight:700;font-size:13px;margin-bottom:6px">${n + 1}. ${esc(q.enunciado)} <span style="font-weight:400;color:var(--text-muted);font-size:11.5px">· ${INF_TIPOS_PERGUNTA[q.tipo]} · ${valores.length} resposta(s)</span></div>${corpo}</div>`;
+  }).join('');
+  box.innerHTML = `<div style="margin-top:10px;padding:12px;border:1px solid #bfdbfe;border-radius:8px;background:#fff">
+    <div style="font-size:12.5px"><strong id="inf-resp-total">${resp.length} de ${usuarios.length}</strong> responderam${faltam.length ? ` · <span style="color:#991b1b">faltam: ${faltam.map(esc).join(', ')}</span>` : ''}</div>
+    ${blocos}</div>`;
 }
 
 // ---------- Configurações: categorias e ordem de importância (dentro de Editar Checklists) ----------
