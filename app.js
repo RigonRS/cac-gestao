@@ -547,8 +547,7 @@ async function atualizarBadgesSidebar() {
     const aguardandoDeleg = demandas.filter(d => d.status === 'Aguardando Delegação').length;
     // Apenas os processos da aba "A Protocolar" (sem protocolo e em status a protocolar)
     const meusProcessos   = processos.filter(p => p.Responsavel === user && STATUS_A_PROTOCOLAR.includes(p.Status) && !processoTemProtocolo(p)).length;
-    const gruPendentes    = processos.filter(p => !p.GruPaga && !STATUS_FECHADOS.includes(p.Status) && !processoSemGRU(p)
-      && (!STATUS_OCULTA_GRU.includes(p.Status) || processoTemProtocolo(p))).length;
+    const gruPendentes    = processosGRUPendentes(processos).length;
     _setBadgeSidebar('badge-minhas-demandas',   minhasDemandas);
     _setBadgeSidebar('badge-meus-processos',    meusProcessos);
     _setBadgeSidebar('badge-pagamentos-gru',    gruPendentes);
@@ -1203,6 +1202,8 @@ const MENSAGENS_WHATSAPP_CONFIG = [
     padrao: 'Olá {cliente}, Verificamos no sistema que o seu {documento} está vencendo em {prazo}, deseja iniciar o processo de renovação do mesmo?' },
   { chave: 'pagamentoPendente', label: 'Aviso de Pagamento em Aberto', placeholders: ['cliente','valor'],
     padrao: 'Olá {cliente}, verificamos em nosso sistema que constam valores em aberto referentes aos serviços prestados no valor de {valor}.' },
+  { chave: 'agendaHorariosLivres', label: 'Agenda: horários livres (Avaliação Psicológica / Teste de Tiro)', placeholders: ['nome','avaliacao','horarios'],
+    padrao: 'Olá, {nome}! Seguem as datas e horários disponíveis para a sua *{avaliacao}*:\n\n{horarios}\n\nQual fica melhor para você? Assim que nos confirmar, faremos o agendamento.\n\nAtenciosamente, *P&R Despachante Belico*.' },
 ];
 const MENSAGENS_WHATSAPP = {};
 MENSAGENS_WHATSAPP_CONFIG.forEach(m => { MENSAGENS_WHATSAPP[m.chave] = m.padrao; });
@@ -10606,8 +10607,7 @@ async function renderPagamentosGRU() {
   // A GRU é independente do pagamento do cliente (orçamento/processo): só olha GruPaga.
   // Processos já PROTOCOLADOS aparecem sempre (mesmo que o status estivesse num estado "oculto"),
   // pois passaram da fase de documentos e a taxa da GRU fica pendente.
-  const gruPendentes = processos.filter(p => !p.GruPaga && !STATUS_FECHADOS.includes(p.Status) && !processoSemGRU(p)
-    && (!STATUS_OCULTA_GRU.includes(p.Status) || processoTemProtocolo(p)));
+  const gruPendentes = processosGRUPendentes(processos);
   const el = document.getElementById('page-content');
 
   if (!gruPendentes.length) {
@@ -21169,12 +21169,134 @@ function gruposGerenciaisOperador(processos, op, cfg) {
   ];
 }
 const _chaveCobranca = p => `${p.id}|${p.Status}`;
+// ---------- V6.26: cards extras do Assistente Gerencial ----------
+// GRUs pendentes (mesma regra da página Pagamentos de GRU)
+function processosGRUPendentes(processos) {
+  return (processos || []).filter(p => !p.GruPaga && !STATUS_FECHADOS.includes(p.Status) && !processoSemGRU(p)
+    && (!STATUS_OCULTA_GRU.includes(p.Status) || processoTemProtocolo(p)));
+}
+const GER_DIAS_GRU = 10, GER_DIAS_VIP = 30;
+const _badgeDias = (dias, fem) => dias < 0 ? `<span class="badge" style="background:#fee2e2;color:#991b1b">${fem ? 'vencida' : 'venceu'} há ${_plDiasTxt(-dias)}</span>`
+  : dias === 0 ? '<span class="badge" style="background:#ffedd5;color:#9a3412">hoje</span>'
+  : `<span class="badge" style="${dias <= 5 ? 'background:#fee2e2;color:#991b1b' : dias <= 10 ? 'background:#fef9c3;color:#854d0e' : 'background:#e0f2fe;color:#075985'}">em ${_plDiasTxt(dias)}</span>`;
+// Documentos dos clientes VIP que vencem nos próximos N dias
+function vencimentosVIP(clientes, documentos, processos, dias) {
+  const vip = (clientes || []).filter(c => clienteVIP(c) && !isClienteInativo(c) && !naoAnalisaVencimentos(c));
+  const ids = new Map(vip.map(c => [String(c.id), c]));
+  const out = [];
+  const add = (c, tipo, ref, data) => {
+    const iso = normISO(data || '').slice(0, 10); if (!iso) return;
+    const d = daysBetween(iso);
+    if (d === null || d < 0 || d > dias) return;
+    out.push({ chave: `${tipo}|${c.id}|${ref}|${iso}`, tipo, clienteId: String(c.id), cliente: c.Title || '', data: iso, dias: d });
+  };
+  let emRenov = {}; try { emRenov = crafsEmRenovacao(processos || [], documentos || []); } catch (e) {}
+  (documentos || []).forEach(doc => {
+    const c = ids.get(String(doc.ClienteId)); if (!c || doc.Desconsiderada === 'sim') return;
+    if (doc.TipoDocumento === 'CRAF' && emRenov[String(doc.id)]) return;
+    add(c, doc.TipoDocumento || 'Documento', 'doc' + doc.id, doc.DataValidade);
+  });
+  vip.forEach(c => {
+    add(c, 'CR', 'cr', c.DataValidadeCR);
+    if (c.NaoRenovarCTF !== 'sim') add(c, 'CTF', 'ctf', c.DataValidadeCTF);
+    let sims = []; try { sims = JSON.parse(c.SIMAFs || '[]'); } catch (e) {}
+    (Array.isArray(sims) ? sims : []).forEach((s, i) => { if (s && s.Desconsiderada !== 'sim') add(c, 'SIMAF' + (s.NomePropriedade ? ' — ' + s.NomePropriedade : ''), 'simaf' + i, s.DataValidade); });
+  });
+  return out.sort((a, b) => a.dias - b.dias || a.cliente.localeCompare(b.cliente, 'pt-BR'));
+}
+// Próxima parcela em aberto de cada orçamento parcelado
+function proximasParcelasAbertas(orcamentos) {
+  return (orcamentos || []).filter(o => o && o.status !== 'Rejeitado' && o.pagamento && o.pagamento.modalidade === 'parcelado' && Array.isArray(o.pagamento.parcelas))
+    .map(o => {
+      const pend = parcelasPendentesOrcamento(o).itens.filter(x => x.data || x.valor);
+      if (!pend.length) return null;
+      const prox = pend.slice().sort((a, b) => (a.data || '9999').localeCompare(b.data || '9999'))[0];
+      return { o, prox, restantes: pend.length, totalAberto: pend.reduce((s, x) => s + x.valor, 0) };
+    }).filter(Boolean)
+    .sort((a, b) => (a.prox.data || '9999').localeCompare(b.prox.data || '9999'));
+}
+function _gerLinha(conteudo, direita, extra) {
+  return `<div class="assist-ger-item" style="display:flex;gap:10px;align-items:center;padding:7px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:5px${extra || ''}">
+    <div style="flex:1;min-width:0;font-size:13px">${conteudo}</div>${direita ? `<div style="display:flex;gap:6px;align-items:center;flex-shrink:0">${direita}</div>` : ''}</div>`;
+}
+function _gerVazio(txt) { return `<div class="empty-state" style="padding:26px"><i class="bi bi-emoji-smile"></i><p>${txt}</p></div>`; }
+// Monta { titulo, icone, cor, total, corpo } de um card extra
+function cardExtraGerencial(tipo, dados) {
+  const hoje = hojeISO();
+  if (tipo === 'aviso') {
+    const lista = (dados.orcamentos || []).filter(o => o.avisoFuturo).sort((a, b) => (a.dataAvisoFuturo || '9999').localeCompare(b.dataAvisoFuturo || '9999'));
+    return { titulo: 'Orçamentos com Aviso Futuro', icone: 'bi-bell', cor: '#7c3aed', total: lista.length,
+      corpo: lista.length ? lista.map(o => {
+        const d = o.dataAvisoFuturo ? daysBetween(o.dataAvisoFuturo) : null;
+        return _gerLinha(`${o.clienteId ? _linkCli(o.clienteId, o.clienteNome) : esc(o.clienteNome || '—')} <span style="color:var(--text-muted);font-size:12px">· Orçamento ${esc(o.numero || '—')} · ${fmtTotalOrc(o)}</span>
+          <div style="font-size:11.5px;color:var(--text-muted)">${(o.itens || []).map(i => `${i.qtd > 1 ? i.qtd + '× ' : ''}${esc(i.tipo)}`).join(', ')}</div>`,
+          `<span style="font-size:12px;white-space:nowrap">Avisar em <strong>${o.dataAvisoFuturo ? fmtDate(o.dataAvisoFuturo) : '—'}</strong></span>${d === null ? '' : d < 0 ? `<span class="badge" style="background:#fee2e2;color:#991b1b">atrasado ${_plDiasTxt(-d)}</span>` : _badgeDias(d)}`,
+          o.dataAvisoFuturo && o.dataAvisoFuturo <= hoje ? ';background:#fff7ed' : '');
+      }).join('') : _gerVazio('Nenhum orçamento com Aviso Futuro.') };
+  }
+  if (tipo === 'gru') {
+    const pend = processosGRUPendentes(dados.processos);
+    const total = pend.reduce((s, p) => s + taxaGRUProcesso(p), 0);
+    const vencendo = pend.map(p => ({ p, v: vencimentoGRU(p) })).filter(x => x.v).map(x => ({ ...x, dias: daysBetween(x.v) }))
+      .filter(x => x.dias < GER_DIAS_GRU).sort((a, b) => a.dias - b.dias);
+    return { titulo: 'GRUs', icone: 'bi-receipt', cor: '#16a34a', total: vencendo.length,
+      corpo: `<div style="display:flex;gap:24px;flex-wrap:wrap;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:12px 16px;margin-bottom:12px">
+          <div><div style="font-size:12px;color:var(--text-muted)">Valor total das taxas de GRU em aberto</div><div id="ger-gru-total" style="font-size:22px;font-weight:700;color:#16a34a">${fmtMoeda(total)}</div></div>
+          <div><div style="font-size:12px;color:var(--text-muted)">Processos com GRU em aberto</div><div style="font-size:22px;font-weight:700;color:var(--accent)">${pend.length}</div></div>
+        </div>
+        <div style="font-size:13px;font-weight:700;color:#b91c1c;margin-bottom:6px">GRUs que vencem em menos de ${GER_DIAS_GRU} dias (${vencendo.length})</div>
+        ${vencendo.length ? vencendo.map(({ p, v, dias }) => _gerLinha(`${_linkCli(p.ClienteId, p.ClienteNome)} — ${_linkProc(p)} <div style="font-size:11.5px;color:var(--text-muted)">${esc(p.Responsavel || '—')} · ${fmtMoeda(taxaGRUProcesso(p))}</div>`,
+          `<span style="font-size:12px;white-space:nowrap">Vence <strong>${fmtDate(v)}</strong></span>${_badgeDias(dias, true)}`)).join('') : '<div style="font-size:12.5px;color:var(--text-muted)">Nenhuma GRU vencendo nos próximos dias.</div>'}` };
+  }
+  if (tipo === 'vip') {
+    const ocultos = dados.ocultos || {};
+    const todos = vencimentosVIP(dados.clientes, dados.documentos, dados.processos, GER_DIAS_VIP);
+    const lista = todos.filter(x => !ocultos[x.chave]), escondidos = todos.filter(x => ocultos[x.chave]);
+    const linha = (x, oculto) => _gerLinha(`${_linkCli(x.clienteId, x.cliente)} <span class="badge" style="background:var(--vip, #b8860b);color:#fff;font-size:10px">VIP</span> <div style="font-size:12px;color:#374151"><i class="bi bi-file-earmark-text me-1"></i>${esc(x.tipo)}</div>`,
+      `<span style="font-size:12px;white-space:nowrap">Vence <strong>${fmtDate(x.data)}</strong></span>${_badgeDias(x.dias)}
+       ${oculto ? `<button class="btn btn-ghost btn-sm ger-vip-mostrar" data-chave="${esc(x.chave)}" title="Voltar a mostrar neste card"><i class="bi bi-eye"></i></button>`
+                : `<button class="btn btn-ghost btn-sm ger-vip-ocultar" data-chave="${esc(x.chave)}" title="Não mostrar mais neste card"><i class="bi bi-eye-slash"></i> Não mostrar</button>`}`, oculto ? ';opacity:.6' : '');
+    return { titulo: `Documentos de clientes VIP vencendo em até ${GER_DIAS_VIP} dias`, icone: 'bi-gem', cor: '#b8860b', total: lista.length,
+      corpo: (lista.length ? lista.map(x => linha(x, false)).join('') : _gerVazio('Nenhum documento de cliente VIP vencendo.'))
+        + (escondidos.length ? `<details style="margin-top:10px"><summary style="font-size:12px;color:var(--text-muted);cursor:pointer">Ocultados neste card (${escondidos.length})</summary><div style="margin-top:6px">${escondidos.map(x => linha(x, true)).join('')}</div></details>` : '') };
+  }
+  if (tipo === 'parcelas') {
+    const lista = proximasParcelasAbertas(dados.orcamentos);
+    return { titulo: 'Pagamentos parcelados em aberto', icone: 'bi-calendar2-week', cor: '#0891b2', total: lista.length,
+      corpo: lista.length ? lista.map(({ o, prox, restantes, totalAberto }) => {
+        const d = prox.data ? daysBetween(prox.data) : null;
+        return _gerLinha(`${o.clienteId ? _linkCli(o.clienteId, o.clienteNome) : esc(o.clienteNome || '—')} <span style="color:var(--text-muted);font-size:12px">· Orçamento ${esc(o.numero || '—')}</span>
+          <div style="font-size:11.5px;color:var(--text-muted)">Próxima: <strong style="color:#374151">${esc(prox.label)}</strong> de ${fmtMoeda(prox.valor)} · ${restantes} parcela(s) em aberto (${fmtMoeda(totalAberto)})</div>`,
+          `<span style="font-size:12px;white-space:nowrap">Vence <strong>${prox.data ? fmtDate(prox.data) : '—'}</strong></span>${d === null ? '' : _badgeDias(d, true)}`,
+          d !== null && d < 0 ? ';background:#fef2f2' : '');
+      }).join('') : _gerVazio('Nenhum pagamento parcelado em aberto.') };
+  }
+  return { titulo: '', icone: 'bi-question', cor: '#64748b', total: 0, corpo: '' };
+}
+async function ocultarItemGerencial(chave, ocultar) {
+  try {
+    const raw = await App.graph._readFile('assist_ger_ocultos').catch(() => ({}));
+    const arq = (raw && !Array.isArray(raw) && typeof raw === 'object') ? raw : {};
+    if (ocultar) arq[chave] = { em: Date.now(), por: getCurrentUserName() }; else delete arq[chave];
+    await App.graph._writeFile('assist_ger_ocultos', arq);
+    return arq;
+  } catch (e) { toast('Não foi possível salvar: ' + e.message, 'error'); return null; }
+}
+
 async function abrirAssistenteGerencial() {
   if (!isAdminUser()) return;
   const cfg = painelConfig();
-  const [processos, cobRaw] = await Promise.all([App.getProcessos(), App.graph._readFile('cobrancas_gerenciais').catch(() => ({}))]);
+  const [processos, cobRaw, orcRaw, documentos, clientes, ocRaw] = await Promise.all([
+    App.getProcessos(), App.graph._readFile('cobrancas_gerenciais').catch(() => ({})),
+    App.graph._readFile('orcamentos').catch(() => []), App.getDocumentos().catch(() => []), App.getClientes().catch(() => []),
+    App.graph._readFile('assist_ger_ocultos').catch(() => ({})),
+  ]);
   window._cobrancasGer = (cobRaw && !Array.isArray(cobRaw) && typeof cobRaw === 'object') ? cobRaw : {};
+  const dados = { processos, orcamentos: Array.isArray(orcRaw) ? orcRaw : [], documentos: Array.isArray(documentos) ? documentos : [], clientes: Array.isArray(clientes) ? clientes : [],
+    ocultos: (ocRaw && !Array.isArray(ocRaw) && typeof ocRaw === 'object') ? ocRaw : {} };
   const ops = cfg.gerencialOperadores.filter(o => RESPONSAVEIS.includes(o));
+  // V6.26: depois dos operadores, os cards de orçamentos, GRUs, VIP e parcelas
+  const passos = ops.map(op => ({ tipo: 'op', op })).concat(['aviso', 'gru', 'vip', 'parcelas'].map(t => ({ tipo: t })));
   document.getElementById('modal-assist-ger')?.remove();
   const m = document.createElement('div');
   m.id = 'modal-assist-ger';
@@ -21182,23 +21304,40 @@ async function abrirAssistenteGerencial() {
   document.body.appendChild(m);
   let i = 0;
   const fmtCob = r => r ? `Cobrado em ${new Date(r.em).toLocaleDateString('pt-BR')} ${new Date(r.em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}${r.por ? ' por ' + esc(r.por) : ''}` : '';
+  const rodape = () => `<div style="display:flex;justify-content:space-between;gap:8px;padding:12px 20px;border-top:1px solid var(--border)">
+        <button class="btn btn-outline" id="assist-ger-ant" ${i === 0 ? 'disabled' : ''}><i class="bi bi-arrow-left me-1"></i>Retornar</button>
+        ${i < passos.length - 1 ? `<button class="btn btn-primary" id="assist-ger-prox">Prosseguir<i class="bi bi-arrow-right ms-1"></i></button>` : `<button class="btn btn-primary" id="assist-ger-fim"><i class="bi bi-check2 me-1"></i>Concluir</button>`}
+      </div>`;
+  const ligarRodape = () => {
+    m.querySelector('#assist-ger-ant').onclick = () => { if (i > 0) { i--; desenhar(); } };
+    const prox = m.querySelector('#assist-ger-prox'); if (prox) prox.onclick = () => { i++; desenhar(); };
+    const fim = m.querySelector('#assist-ger-fim'); if (fim) fim.onclick = () => m.remove();
+  };
+  const cabecalho = (tituloHtml, direita) => `<div style="padding:16px 20px;border-bottom:1px solid var(--border)">
+        <div style="display:flex;justify-content:space-between;align-items:center"><span style="font-size:12px;color:var(--text-muted)" id="assist-ger-passo">Card ${i + 1} de ${passos.length}</span>
+          <button onclick="document.getElementById('modal-assist-ger').remove()" style="background:none;border:none;font-size:22px;cursor:pointer;line-height:1">×</button></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:4px">
+          <h3 style="margin:0;font-size:18px" id="assist-ger-titulo">${tituloHtml}</h3>${direita || ''}
+        </div>
+      </div>`;
+  const caixa = (cab, corpo) => `<div style="background:#fff;border-radius:14px;max-width:760px;width:100%;max-height:88vh;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.25)">
+      ${cab}<div style="overflow-y:auto;flex:1;padding:10px 20px" class="assist-ger-corpo">${corpo}</div>${rodape()}</div>`;
   const desenhar = () => {
-    if (!ops.length) { m.innerHTML = `<div style="background:#fff;border-radius:14px;padding:28px;max-width:420px;text-align:center"><p>Nenhum operador configurado.</p><button class="btn btn-primary" onclick="document.getElementById('modal-assist-ger').remove()">Fechar</button></div>`; return; }
-    const op = ops[i];
+    const passo = passos[i];
+    if (passo.tipo !== 'op') {
+      const c = cardExtraGerencial(passo.tipo, dados);
+      m.innerHTML = caixa(cabecalho(`<i class="bi ${c.icone} me-2" style="color:${c.cor}"></i>${esc(c.titulo)} <span style="font-weight:400;color:var(--text-muted);font-size:13px">— ${c.total}</span>`), `<div class="ger-card-extra" data-card="${passo.tipo}">${c.corpo}</div>`);
+      ligarRodape();
+      m.querySelectorAll('.ger-vip-ocultar, .ger-vip-mostrar').forEach(b => {
+        b.onclick = async () => { const arq = await ocultarItemGerencial(b.dataset.chave, b.classList.contains('ger-vip-ocultar')); if (arq) { dados.ocultos = arq; desenhar(); } };
+      });
+      return;
+    }
+    const op = passo.op;
     const grupos = gruposGerenciaisOperador(processos, op, cfg);
     const total = grupos.reduce((s, g) => s + g.itens.length, 0);
     const cob = window._cobrancasGer;
-    m.innerHTML = `<div style="background:#fff;border-radius:14px;max-width:720px;width:100%;max-height:88vh;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.25)">
-      <div style="padding:16px 20px;border-bottom:1px solid var(--border)">
-        <div style="display:flex;justify-content:space-between;align-items:center"><span style="font-size:12px;color:var(--text-muted)" id="assist-ger-passo">Operador ${i + 1} de ${ops.length}</span>
-          <button onclick="document.getElementById('modal-assist-ger').remove()" style="background:none;border:none;font-size:22px;cursor:pointer;line-height:1">×</button></div>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:4px">
-          <h3 style="margin:0;font-size:18px" id="assist-ger-titulo"><i class="bi bi-person-badge me-2"></i>${esc(op)} <span style="font-weight:400;color:var(--text-muted);font-size:13px">— ${total} processo(s)</span></h3>
-          ${total ? `<label style="font-size:12.5px;display:flex;gap:6px;align-items:center;cursor:pointer;margin:0"><input type="checkbox" id="assist-ger-todos" ${grupos.every(g => g.itens.every(x => cob[_chaveCobranca(x.p)])) ? 'checked' : ''} /> Marcar todos como cobrados</label>` : ''}
-        </div>
-      </div>
-      <div style="overflow-y:auto;flex:1;padding:6px 0">
-        ${total ? grupos.map((g, gi) => `<div style="padding:8px 20px" class="assist-ger-grupo" data-grupo="${g.chave}">
+    const corpo = total ? grupos.map((g, gi) => `<div style="padding:8px 0" class="assist-ger-grupo" data-grupo="${g.chave}">
           <div style="font-size:13px;font-weight:700;color:${g.cor};margin-bottom:4px">${gi + 1}. ${esc(g.titulo)} <span style="font-weight:400;color:var(--text-muted)">(${g.itens.length})</span></div>
           ${g.itens.length ? g.itens.map(({ p, dias }) => {
             const pend = itensPendentesChecklist(p), r = cob[_chaveCobranca(p)];
@@ -21208,15 +21347,10 @@ async function abrirAssistenteGerencial() {
                 <div style="font-size:11.5px;color:var(--text-muted)">${pend.length ? `${pend.length} item(ns) pendente(s) no checklist` : 'Checklist completo'}<span class="cob-info" style="color:#16a34a;margin-left:6px">${fmtCob(r)}</span></div></div>
               <span class="badge" style="background:${dias >= 15 ? '#fee2e2' : '#f1f5f9'};color:${dias >= 15 ? '#991b1b' : '#334155'};white-space:nowrap">${_plDiasTxt(dias)}${g.sufixoDias || ''}</span></div>`;
           }).join('') : '<div style="font-size:12px;color:var(--text-muted);padding:2px 0 6px">Nenhum.</div>'}
-        </div>`).join('') : '<div class="empty-state" style="padding:30px"><i class="bi bi-emoji-smile"></i><p>Nada para cobrar deste operador.</p></div>'}
-      </div>
-      <div style="display:flex;justify-content:space-between;gap:8px;padding:12px 20px;border-top:1px solid var(--border)">
-        <button class="btn btn-outline" id="assist-ger-ant" ${i === 0 ? 'disabled' : ''}><i class="bi bi-arrow-left me-1"></i>Retornar</button>
-        ${i < ops.length - 1 ? `<button class="btn btn-primary" id="assist-ger-prox">Prosseguir<i class="bi bi-arrow-right ms-1"></i></button>` : `<button class="btn btn-primary" id="assist-ger-fim"><i class="bi bi-check2 me-1"></i>Concluir</button>`}
-      </div></div>`;
-    m.querySelector('#assist-ger-ant').onclick = () => { if (i > 0) { i--; desenhar(); } };
-    const prox = m.querySelector('#assist-ger-prox'); if (prox) prox.onclick = () => { i++; desenhar(); };
-    const fim = m.querySelector('#assist-ger-fim'); if (fim) fim.onclick = () => m.remove();
+        </div>`).join('') : '<div class="empty-state" style="padding:30px"><i class="bi bi-emoji-smile"></i><p>Nada para cobrar deste operador.</p></div>';
+    m.innerHTML = caixa(cabecalho(`<i class="bi bi-person-badge me-2"></i>${esc(op)} <span style="font-weight:400;color:var(--text-muted);font-size:13px">— ${total} processo(s)</span>`,
+      total ? `<label style="font-size:12.5px;display:flex;gap:6px;align-items:center;cursor:pointer;margin:0"><input type="checkbox" id="assist-ger-todos" ${grupos.every(g => g.itens.every(x => cob[_chaveCobranca(x.p)])) ? 'checked' : ''} /> Marcar todos como cobrados</label>` : ''), corpo);
+    ligarRodape();
     const porId = {}; grupos.forEach(g => g.itens.forEach(x => { porId[String(x.p.id)] = x.p; }));
     m.querySelectorAll('.chk-cobranca').forEach(chk => { chk.onchange = () => registrarCobrancas([porId[chk.dataset.id]], chk.checked).then(desenhar); });
     const todos = m.querySelector('#assist-ger-todos');
@@ -24413,16 +24547,17 @@ function agTiposTTValidosEm(c, data) {
   return AG_ARMAS.filter(t => m[t] && m[t] >= data);
 }
 // Motivo para a vaga não servir a este cliente (ou '' se pode agendar)
-// Regra: agendar com no mínimo 3 dias de antecedência, contando o dia de hoje
-// (hoje é o 1º dia; a primeira data possível é depois de amanhã). O servidor confere de novo.
-const AG_ANTECEDENCIA_DIAS = 3;
+// Regra: agendar com no mínimo 4 dias de antecedência, contando o dia de hoje
+// (hoje é o 1º dia; a primeira data possível é daqui a 3 dias). O servidor confere de novo.
+const AG_ANTECEDENCIA_DIAS = 4;   // V6.26: agenda no 4º dia contando hoje
 function agPrimeiraDataAgendavel() {
   const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() + AG_ANTECEDENCIA_DIAS - 1);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 function agBloqueioVaga(ctx, v) {
   if (!v) return '';
-  const minima = (ctx && ctx.aPartirDe) || agPrimeiraDataAgendavel();
+  const local = agPrimeiraDataAgendavel(), srv = (ctx && ctx.aPartirDe) || '';
+  const minima = srv > local ? srv : local;   // vale a regra mais rígida (Gestão ou servidor)
   if (v.data < minima) return `Agendamentos precisam de no mínimo ${AG_ANTECEDENCIA_DIAS} dias de antecedência (contando hoje). Primeira data possível: ${fmtDate(minima)}`;
   const c = ctx && ctx.cliente; if (!c) return '';
   if (ctx.papel === 'psicologa') {
@@ -24468,9 +24603,10 @@ async function agAbrirAgendamento(papel, clienteId) {
       </div>
       <div id="ag-cliente-box"></div>
       <div style="font-weight:600;font-size:13px;margin:14px 0 6px">Vagas abertas ${papel === 'psicologa' ? 'pela psicóloga' : 'pelo instrutor de tiro'}</div>
-      <div style="font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:6px 10px;margin-bottom:8px"><i class="bi bi-clock-history me-1"></i>Agendamento com no mínimo ${AG_ANTECEDENCIA_DIAS} dias de antecedência (contando hoje): só a partir de <strong>${fmtDate(rv.aPartirDe || agPrimeiraDataAgendavel())}</strong>.</div>
+      <div style="font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:6px 10px;margin-bottom:8px"><i class="bi bi-clock-history me-1"></i>Agendamento com no mínimo ${AG_ANTECEDENCIA_DIAS} dias de antecedência (contando hoje): só a partir de <strong>${fmtDate((rv.aPartirDe || '') > agPrimeiraDataAgendavel() ? rv.aPartirDe : agPrimeiraDataAgendavel())}</strong>.</div>
       <div id="ag-vagas-box"></div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-wrap:wrap">
+        <button class="btn btn-outline btn-sm" id="ag-btn-msg" style="margin-right:auto;color:#15803d;border-color:#86efac" onclick="agMensagemHorarios()" title="Monta uma mensagem com as datas e horários livres, para copiar ou enviar ao cliente"><i class="bi bi-chat-text me-1"></i>Mensagem com horários livres</button>
         <button class="btn btn-outline btn-sm" onclick="document.getElementById('modal-ag').remove()">Cancelar</button>
         <button class="btn btn-primary btn-sm" id="ag-btn-agendar" style="display:none" onclick="agClicarAgendar()"><i class="bi bi-check2-circle me-1"></i>Agendar</button>
       </div></div>`;
@@ -24553,6 +24689,101 @@ function agEscolherVaga(id) { const ctx = window._ag; if (!ctx) return; ctx.vaga
 function agAtualizarBotao() {
   const b = document.getElementById('ag-btn-agendar'); const ctx = window._ag;
   if (b && ctx) b.style.display = ctx.vagaId ? '' : 'none';
+}
+
+// ---------- V6.26: mensagem com as datas e horários livres ----------
+const AG_DIAS_SEMANA = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
+// Linhas "• 16/12 (terça): 09:00, 10:00" só com as vagas que podem ser agendadas (respeita a antecedência e o cliente escolhido)
+function agTextoHorariosLivres(ctx) {
+  const porDia = {};
+  (ctx.vagas || []).filter(v => (Number(v.livres) || 0) > 0 && !agBloqueioVaga(ctx, v)).forEach(v => (porDia[v.data] = porDia[v.data] || []).push(v.hora));
+  return Object.keys(porDia).sort().map(d => {
+    const [y, mo, dd] = d.split('-').map(Number);
+    const horas = [...new Set(porDia[d])].sort();
+    return `• ${String(dd).padStart(2, '0')}/${String(mo).padStart(2, '0')} (${AG_DIAS_SEMANA[new Date(y, mo - 1, dd).getDay()]}): ${horas.join(', ')}`;
+  }).join('\n');
+}
+function agMontarMensagemHorarios(ctx) {
+  const horarios = agTextoHorariosLivres(ctx);
+  if (!horarios) return '';
+  const nome = ctx.cliente ? String(ctx.cliente.Title || '').trim().split(/\s+/)[0] || '' : '';
+  return msgWhatsApp('agendaHorariosLivres', { nome, avaliacao: AG_NOME[ctx.papel] || '', horarios }).replace(/Olá, !/g, 'Olá!');
+}
+function agMensagemHorarios() {
+  const ctx = window._ag; if (!ctx) return;
+  const texto = agMontarMensagemHorarios(ctx);
+  if (!texto) { toast('Não há horários livres que possam ser agendados.', 'warning'); return; }
+  document.getElementById('modal-ag-msg')?.remove();
+  const m = document.createElement('div');
+  m.id = 'modal-ag-msg';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px';
+  m.innerHTML = `<div style="background:#fff;border-radius:14px;padding:22px;max-width:520px;width:100%;max-height:88vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.3)">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <h3 style="margin:0;font-size:16px"><i class="bi bi-chat-text me-2" style="color:#15803d"></i>Horários livres — ${esc(AG_NOME[ctx.papel] || '')}</h3>
+      <button onclick="document.getElementById('modal-ag-msg').remove()" style="background:none;border:none;cursor:pointer;font-size:22px;color:#666;line-height:1">×</button>
+    </div>
+    <p style="font-size:12px;color:var(--text-muted);margin:0 0 6px">Pode ajustar o texto antes de copiar ou enviar.${ctx.cliente ? '' : ' Para enviar no WhatsApp, escolha antes o cliente na janela de agendamento.'}</p>
+    <textarea id="ag-msg-texto" rows="12" style="width:100%;font-size:13px;font-family:inherit">${esc(texto)}</textarea>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;flex-wrap:wrap">
+      <button class="btn btn-outline btn-sm" onclick="document.getElementById('modal-ag-msg').remove()">Fechar</button>
+      <button class="btn btn-outline btn-sm" id="ag-msg-copiar" onclick="agCopiarMensagemHorarios()"><i class="bi bi-clipboard me-1"></i>Copiar</button>
+      <button class="btn btn-sm" id="ag-msg-whats" style="background:#16a34a;color:#fff;border:none" onclick="agConfirmarEnvioHorarios()" ${ctx.cliente ? '' : 'disabled title="Escolha o cliente primeiro"'}><i class="bi bi-whatsapp me-1"></i>Enviar no WhatsApp</button>
+    </div></div>`;
+  m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+  document.body.appendChild(m);
+}
+async function agCopiarMensagemHorarios() {
+  const ta = document.getElementById('ag-msg-texto'); if (!ta) return;
+  try { await navigator.clipboard.writeText(ta.value); } catch (e) { ta.select(); try { document.execCommand('copy'); } catch (e2) {} }
+  toast('Mensagem copiada — é só colar na conversa.', 'success');
+}
+// Confirmação com foto, nome e número do cliente antes de enviar pelo WhatsApp do sistema
+async function agConfirmarEnvioHorarios() {
+  const ctx = window._ag; const ta = document.getElementById('ag-msg-texto');
+  if (!ctx || !ta) return;
+  const c = ctx.cliente;
+  if (!c) { toast('Escolha o cliente na janela de agendamento.', 'warning'); return; }
+  const texto = ta.value.trim();
+  if (!texto) { toast('A mensagem está vazia.', 'warning'); return; }
+  const fone = String(c.Celular || '').replace(/\D/g, '');
+  if (fone.length < 10) { toast(`${c.Title || 'O cliente'} não tem celular cadastrado.`, 'error'); return; }
+  document.getElementById('modal-ag-conf')?.remove();
+  const m = document.createElement('div');
+  m.id = 'modal-ag-conf';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10001;display:flex;align-items:center;justify-content:center;padding:16px';
+  m.innerHTML = `<div style="background:#fff;border-radius:14px;padding:24px;max-width:400px;width:100%;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.3)">
+    <div id="ag-conf-avatar" style="width:84px;height:84px;border-radius:50%;margin:0 auto 10px;background:#dcfce7;color:#15803d;display:flex;align-items:center;justify-content:center;font-size:28px;font-weight:700;overflow:hidden">${esc(getInitials(c.Title || '?'))}</div>
+    <div style="font-weight:700;font-size:16px" id="ag-conf-nome">${esc(c.Title || '')}</div>
+    <div style="font-size:14px;color:var(--text-muted);margin-top:2px" id="ag-conf-numero"><i class="bi bi-whatsapp me-1" style="color:#16a34a"></i>${esc(fmtCelular(c.Celular || ''))}</div>
+    <p style="font-size:14px;margin:14px 0 18px">Enviar a mensagem com os horários livres para este cliente?</p>
+    <div style="display:flex;justify-content:center;gap:8px">
+      <button class="btn btn-outline" onclick="document.getElementById('modal-ag-conf').remove()">Cancelar</button>
+      <button class="btn" id="ag-conf-enviar" style="background:#16a34a;color:#fff;border:none"><i class="bi bi-send me-1"></i>Confirmar envio</button>
+    </div></div>`;
+  m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+  document.body.appendChild(m);
+  m.querySelector('#ag-conf-enviar').onclick = () => agEnviarHorariosCliente(texto);
+  try {
+    const url = await fotoWhatsAppCliente(c);
+    const av = document.getElementById('ag-conf-avatar');
+    if (url && av) av.innerHTML = `<img src="${esc(url)}" alt="" style="width:100%;height:100%;object-fit:cover" onerror="this.remove()">`;
+  } catch (e) {}
+}
+async function agEnviarHorariosCliente(texto) {
+  const ctx = window._ag; if (!ctx || !ctx.cliente) return;
+  const c = ctx.cliente;
+  const btn = document.getElementById('ag-conf-enviar'); if (btn) btn.disabled = true;
+  showLoading();
+  try {
+    await waApi('/agenda/gestao/enviar-vagas-cliente', { method: 'POST', body: JSON.stringify({ papel: ctx.papel, telefone: String(c.Celular || ''), texto, nome: c.Title || '', clienteId: c.id }) });
+    document.getElementById('modal-ag-conf')?.remove();
+    document.getElementById('modal-ag-msg')?.remove();
+    toast(`Horários enviados para ${c.Title || 'o cliente'} no WhatsApp.`, 'success');
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    const msg = String((e && e.message) || e);
+    toast((e && e.status === 404) || /HTTP 404|Cannot POST/i.test(msg) ? 'O servidor do WhatsApp ainda não foi atualizado para esta função. Copie a mensagem e envie manualmente.' : 'Não foi possível enviar: ' + msg, 'error');
+  } finally { hideLoading(); }
 }
 async function agClicarAgendar() {
   const ctx = window._ag; if (!ctx) return;

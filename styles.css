@@ -345,6 +345,13 @@ select { cursor: pointer; }
   border-top-color: white; animation: spin .7s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+/* V6.26: carregamento com o logo P&R — logo branco com brilho dourado que se apaga e acende */
+.loader-logo { width: 130px; height: auto; display: block; pointer-events: none; user-select: none; animation: loaderBrilho 2.2s ease-in-out infinite; }
+@keyframes loaderBrilho {
+  0%, 100% { opacity: 1;  filter: brightness(0) invert(1) drop-shadow(0 0 2px #fff) drop-shadow(0 0 8px #fde68a) drop-shadow(0 0 22px #f59e0b); }
+  55%      { opacity: .3; filter: brightness(0) invert(1) drop-shadow(0 0 0 rgba(255,255,255,0)) drop-shadow(0 0 0 rgba(253,230,138,0)) drop-shadow(0 0 0 rgba(245,158,11,0)); }
+}
+@media (prefers-reduced-motion: reduce) { .loader-logo { animation: none; filter: brightness(0) invert(1) drop-shadow(0 0 8px #fde68a) drop-shadow(0 0 22px #f59e0b); } }
 
 /* ---- TOAST ---- */
 #toast-container {
