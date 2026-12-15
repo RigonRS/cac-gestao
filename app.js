@@ -969,11 +969,15 @@ const STATUS_FECHADOS = ['Deferido', 'Indeferido', 'Desistência Cliente'];
 
 // Considera "com protocolo" quando há N° de Protocolo salvo ou um registro de
 // "Protocolo no Sistema" no histórico do processo.
+// V6.28: depois de um "Protocolo excluído" (admin), só valem os registros de protocolo feitos depois dele.
 function processoTemProtocolo(p) {
   if (p && p.NumeroProtocolo && String(p.NumeroProtocolo).trim()) return true;
   try {
     const hist = JSON.parse((p && p.HistoricoStatus) || '[]');
-    return Array.isArray(hist) && hist.some(h => /Protocolo no Sistema/i.test((h && h.status) || ''));
+    if (!Array.isArray(hist)) return false;
+    let ini = 0;
+    hist.forEach((h, i) => { if (/^Protocolo excluído/i.test((h && h.status) || '')) ini = i + 1; });
+    return hist.slice(ini).some(h => /Protocolo no Sistema/i.test((h && h.status) || ''));
   } catch(e) { return false; }
 }
 
@@ -1634,7 +1638,7 @@ function renderClientesRows(lista) {
     const inativo = isClienteInativo(c);
     const portalBloq = c.PortalBloqueado === 'sim' && !(c.PortalBloqueadoAte && new Date(c.PortalBloqueadoAte + 'T23:59:59') < new Date());
     return `<tr>
-      <td><a style="font-weight:600;cursor:pointer;${inativo ? 'color:#dc2626;text-decoration:line-through' : 'color:var(--accent)'}" onclick="navigate('clientes/perfil',{id:'${c.id}'})" title="${inativo?'Cliente inativo':''}">${esc(c.Title)}</a>${portalBloq ? ` <i class="bi bi-shield-lock-fill" style="color:#f59e0b;font-size:12px" title="Acesso ao Portal bloqueado"></i>` : ''}</td>
+      <td><a style="font-weight:600;cursor:pointer;${inativo ? 'color:#dc2626;text-decoration:line-through' : 'color:var(--accent)'}" onclick="navigate('clientes/perfil',{id:'${c.id}'})" title="${inativo?'Cliente inativo':''}">${esc(c.Title)}</a>${c.Apelido ? ` <span style="font-size:12px;font-style:italic;color:var(--text-muted)">“${esc(c.Apelido)}”</span>` : ''}${portalBloq ? ` <i class="bi bi-shield-lock-fill" style="color:#f59e0b;font-size:12px" title="Acesso ao Portal bloqueado"></i>` : ''}</td>
       <td>
         <div class="copy-hover-wrap" style="display:flex;align-items:center;gap:4px">
           <span>${esc(c.CPF || '—')}</span>
@@ -1682,7 +1686,7 @@ function filtrarClientes() {
   const cats    = Array.from(document.querySelectorAll('.filtro-cat:checked')).map(x => x.value);
 
   let lista = window._clientes_filtro || [];
-  if (q)       lista = lista.filter(c => (c.Title || '').toLowerCase().includes(q) || (c.CPF || '').includes(q));
+  if (q)       lista = lista.filter(c => (c.Title || '').toLowerCase().includes(q) || (c.Apelido || '').toLowerCase().includes(q) || (c.CPF || '').includes(q));
   if (mes)     lista = lista.filter(c => { const iso = normISO(c.DataNascimento); return iso && parseInt(iso.slice(5, 7), 10) === parseInt(mes, 10); });
   if (clubeId) lista = lista.filter(c => String(c.ClubeId || '') === String(clubeId));
   if (cats.length) lista = lista.filter(c => { const cc = c.Categoria || ''; return cats.every(cat => cc.includes(cat)); });
@@ -2030,6 +2034,7 @@ async function renderClienteForm(id = null, importParams = {}) {
       <div class="form-body">
         <div class="form-grid">
           <div style="grid-column:1/-1"><label>Nome Completo *</label><input name="NomeCompleto" value="${val('Title')}" required /></div>
+          <div style="grid-column:1/-1"><label>Apelido</label><input name="Apelido" value="${val('Apelido')}" maxlength="40" placeholder="Como o cliente é chamado (opcional)" /></div>
           ${isAdminUser() ? `<div style="grid-column:1/-1">
             <label class="checkbox-item" style="display:inline-flex;align-items:center;gap:6px;font-weight:600;color:var(--vip)">
               <input type="checkbox" name="VIP" ${clienteVIP(c) ? 'checked' : ''} /> <i class="bi bi-award-fill"></i> VIP?
@@ -2333,6 +2338,7 @@ async function salvarCliente(e, id) {
 
   const fields = {
     Title:            toTitleCase(fd.get('NomeCompleto')),
+    Apelido:          (fd.get('Apelido') || '').trim() || null,
     CPF:              fd.get('CPF'),
     SenhaGOV:         fd.get('SenhaGOV'),
     VerificacaoEtapas: fd.get('VerificacaoEtapas') ? 'Sim' : 'Não',
@@ -2467,7 +2473,7 @@ async function renderClientePerfil(id, tab = 'dados') {
         <div class="profile-avatar perfil-avatar-int" id="perfil-avatar-int-${esc(String(id))}" title="Intermediador: ${esc(cliente.IntermediadorNome || '—')}">${getInitials(cliente.IntermediadorNome || '?')}</div>
       </div>` : `<div class="profile-avatar" id="perfil-avatar-${esc(String(id))}">${getInitials(cliente.Title)}</div>`}
       <div class="profile-info">
-        <h2><span class="${clienteVIP(cliente) ? 'nome-vip' : ''}">${esc(cliente.Title)}</span>${cliente.PossuiIntermediador === 'sim' && cliente.IntermediadorNome ? ` <span style="font-size:14px;font-weight:500;color:var(--text-muted)" title="Intermediador: quem fala pelo cliente">(${esc(cliente.IntermediadorNome)})</span>` : ''}${clienteVIP(cliente) ? ' <span class="badge badge-vip" style="vertical-align:middle"><i class="bi bi-award-fill"></i> VIP</span>' : ''}${inativo ? ' <span class="badge badge-red" style="vertical-align:middle">Inativo</span>' : ''}</h2>
+        <h2><span class="${clienteVIP(cliente) ? 'nome-vip' : ''}">${esc(cliente.Title)}</span>${cliente.Apelido ? ` <span class="perfil-apelido" style="font-size:15px;font-weight:500;font-style:italic;color:var(--text-muted)" title="Apelido">“${esc(cliente.Apelido)}”</span>` : ''}${cliente.PossuiIntermediador === 'sim' && cliente.IntermediadorNome ? ` <span style="font-size:14px;font-weight:500;color:var(--text-muted)" title="Intermediador: quem fala pelo cliente">(${esc(cliente.IntermediadorNome)})</span>` : ''}${clienteVIP(cliente) ? ' <span class="badge badge-vip" style="vertical-align:middle"><i class="bi bi-award-fill"></i> VIP</span>' : ''}${inativo ? ' <span class="badge badge-red" style="vertical-align:middle">Inativo</span>' : ''}</h2>
         <p>CPF: ${esc(cliente.CPF || '—')} &nbsp;·&nbsp; CR: ${esc(cliente.NumeroCR || '—')} &nbsp;·&nbsp; ${cats || '<span class="badge badge-gray">Sem categoria</span>'}</p>
         <p style="font-size:13px;margin-top:2px">${postoAtendimentoHtml(cliente)}</p>
         <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);cursor:pointer;margin-top:2px">
@@ -2528,7 +2534,7 @@ function renderPerfilDados(c) {
     <div class="form-section">
       <div class="form-section-title">Identificação</div>
       <div class="form-body"><div class="info-grid">
-        ${row('Nome Completo', c.Title)} ${row('CPF', c.CPF)} ${row('Senha GOV', c.SenhaGOV)} ${row('Verif. 2 Etapas', c.VerificacaoEtapas)}
+        ${row('Nome Completo', c.Title)} ${row('Apelido', c.Apelido)} ${row('CPF', c.CPF)} ${row('Senha GOV', c.SenhaGOV)} ${row('Verif. 2 Etapas', c.VerificacaoEtapas)}
         ${row('RG', c.RG)} ${row('Órgão Emissor', c.OrgaoEmissor)} ${row('UF (RG)', c.UFDoc)}
         ${dateRow('Data Expedição RG', 'DataExpedicaoRG')} ${dateRow('Validade RG/CNH', 'DataValidadeRGouCNH')}
         ${dateRow('Data de Nascimento', 'DataNascimento')} ${row('Sexo', c.Sexo)} ${row('Estado Civil', c.EstadoCivil)}
@@ -6664,6 +6670,7 @@ const DOCS_EMISSAO = [
   { tipo: 'dsa',                label: 'DSA',                 sub: 'Segurança do Acervo (PDF)',    icon: 'bi-file-earmark-text',  acao: 'Gerar PDF', usaEndereco: true },
   { tipo: 'declResidencia5',    label: 'Declaração de residência 5 anos', sub: 'Histórico dos últimos 5 anos (PDF)', icon: 'bi-house-check', acao: 'Gerar PDF', usaEndereco: false },
   { tipo: 'formCorrecaoCR',     label: 'Formulário solicitação Correção Vencimento CR', sub: 'Retificação da validade do CR (PDF)', icon: 'bi-calendar2-x', acao: 'Gerar PDF', usaEndereco: false },
+  { tipo: 'declArmaExclAtirador', label: 'Declaração de arma - Exclusão Atirador', sub: 'Inexistência de arma no acervo de Atirador (PDF)', icon: 'bi-file-earmark-x', acao: 'Gerar PDF', usaEndereco: false },
 ];
 
 // true se o cliente tem um 2º endereço com conteúdo (logradouro ou cidade preenchidos)
@@ -6735,6 +6742,7 @@ function emitirDocCliente(tipo) {
   // A Declaração de residência 5 anos tem fluxo próprio (períodos + endereços adicionais)
   if (tipo === 'declResidencia5') { return abrirDeclResidencia5(c); }
   if (tipo === 'formCorrecaoCR') { return abrirFormCorrecaoCR(c); }
+  if (tipo === 'declArmaExclAtirador') { return gerarDeclInexistenciaArmaAtirador(c); }   // sempre o 1° endereço
   if (!_temSegundoEndereco(c)) { _executarEmissaoCliente(tipo, false); return; }
   const modal = document.createElement('div');
   modal.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,.5);z-index:9999;display:flex;align-items:center;justify-content:center';
@@ -6826,6 +6834,36 @@ function gerarFormCorrecaoCR(c, datas) {
   imprimirDocumento(html, 'Formulário — Correção do Vencimento do CR',
     'body{margin:2cm 2cm;line-height:1.35} table.fcr{font-size:11pt;border:1px solid #999} table.fcr td{border:1px solid #bbb;padding:5px 8px;vertical-align:middle} ' +
     'table.fcr td.rot{font-weight:bold;width:150px;white-space:nowrap} table.fcr td.titulo{font-size:20pt;font-weight:bold;line-height:1.15;padding:8px} table.fcr td.sec{font-weight:bold}');
+}
+
+// ---- V6.28: DECLARAÇÃO DE INEXISTÊNCIA DE ARMA EM ACERVO (Exclusão de Atirador) — usa o 1° endereço ----
+function enderecoCompletoCliente(c, sfx) {
+  sfx = sfx || '1';
+  const uf = sfx === '2' ? c.UF2Endereco : c.UF1Endereco;
+  const cep = c['CEP' + sfx];
+  return [c['Endereco' + sfx], c['Numero' + sfx] ? 'n° ' + c['Numero' + sfx] : '', c['Complemento' + sfx], c['Bairro' + sfx],
+    [c['Cidade' + sfx], uf].filter(Boolean).join('/'), cep ? 'CEP ' + cep : ''].map(x => String(x || '').trim()).filter(Boolean).join(', ');
+}
+function gerarDeclInexistenciaArmaAtirador(c) {
+  const falta = [];
+  if (!c.Title) falta.push('nome');
+  if (!c.CPF) falta.push('CPF');
+  if (!(c.Endereco1 || '').trim()) falta.push('1° endereço');
+  if (!(c.Cidade1 || '').trim()) falta.push('cidade do 1° endereço');
+  if (falta.length) toast(`Atenção: falta no cadastro — ${falta.join(', ')}. O documento sai com esse espaço em branco.`, 'warning');
+  const nome = c.Title || '';
+  const local = [c.Cidade1, c.UF1Endereco].filter(Boolean).join('/');
+  const html = `
+    <div class="decl-arma">
+      <h2 class="titulo">DECLARAÇÃO DE INEXISTÊNCIA DE ARMA EM ACERVO</h2>
+      <p class="corpo">Eu, <strong>${esc(nome)}</strong>, CPF ${esc(c.CPF ? fmtCPF(c.CPF) : '')}, com endereço na ${esc(enderecoCompletoCliente(c, '1'))}, <strong>DECLARO NÃO</strong> haver arma de fogo registrada em meu acervo de <strong>ATIRADOR DESPORTIVO</strong>.</p>
+      <p class="local">${esc(local)}${local ? ', ' : ''}${dataPorExtenso(hojeISO())}</p>
+      <div class="assinatura"><div class="linha"></div><div>${esc(nome)}</div></div>
+    </div>`;
+  imprimirDocumento(html, 'Declaração de Inexistência de Arma em Acervo — ' + nome,
+    'body{margin:3cm 2.5cm;line-height:1.9;font-size:12pt} .decl-arma h2.titulo{font-size:12pt;text-decoration:underline;margin:0 0 70px} ' +
+    '.decl-arma p.corpo{text-align:justify;text-indent:1.2cm;margin:0} .decl-arma p.local{text-align:right;margin:110px 0 0} ' +
+    '.decl-arma .assinatura{margin:120px auto 0;width:60%;text-align:center} .decl-arma .assinatura .linha{border-top:1px solid #000;margin-bottom:4px}');
 }
 
 // ---- DECLARAÇÃO DE RESIDÊNCIA (últimos 5 anos) ----
@@ -7903,7 +7941,7 @@ async function renderProcessoDetalhe(id) {
               <div style="font-size:12px;color:var(--text-muted);margin-bottom:2px">Data do Protocolo no Sistema</div>
               <div style="font-weight:600;margin-bottom:8px">${processo.DataProtocoloSistema ? fmtDate(processo.DataProtocoloSistema.split('T')[0]) : '—'}</div>
               <div style="display:flex;align-items:center;gap:6px;font-size:12px;color:#16a34a"><i class="bi bi-lock-fill"></i> Protocolo registrado</div>
-              ${isAdminUser() ? `<div style="margin-top:8px"><button class="btn btn-ghost btn-sm" style="padding:2px 8px;font-size:12px" onclick="editarProtocoloProcesso('${id}')"><i class="bi bi-pencil me-1"></i>Editar protocolo</button></div>` : ''}
+              ${isAdminUser() ? `<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" style="padding:2px 8px;font-size:12px" onclick="editarProtocoloProcesso('${id}')"><i class="bi bi-pencil me-1"></i>Editar protocolo</button><button class="btn btn-ghost btn-sm btn-excluir-protocolo" style="padding:2px 8px;font-size:12px;color:#dc2626" onclick="excluirProtocoloProcesso('${id}')"><i class="bi bi-trash me-1"></i>Excluir protocolo</button></div>` : ''}
             </div>` : `
             <form id="form-protocolo" onsubmit="salvarDatasProcesso(event,'${id}')">
               <label style="font-size:12px">N° Protocolo</label>
@@ -9133,7 +9171,7 @@ async function salvarDatasProcesso(e, id) {
           <div style="font-size:12px;color:var(--text-muted);margin-bottom:2px">Data do Protocolo no Sistema</div>
           <div style="font-weight:600;margin-bottom:8px">${dataProt ? fmtDate(dataProt) : '—'}</div>
           <div style="display:flex;align-items:center;gap:6px;font-size:12px;color:#16a34a"><i class="bi bi-lock-fill"></i> Protocolo registrado</div>
-          ${isAdminUser() ? `<div style="margin-top:8px"><button class="btn btn-ghost btn-sm" style="padding:2px 8px;font-size:12px" onclick="editarProtocoloProcesso('${id}')"><i class="bi bi-pencil me-1"></i>Editar protocolo</button></div>` : ''}
+          ${isAdminUser() ? `<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" style="padding:2px 8px;font-size:12px" onclick="editarProtocoloProcesso('${id}')"><i class="bi bi-pencil me-1"></i>Editar protocolo</button><button class="btn btn-ghost btn-sm btn-excluir-protocolo" style="padding:2px 8px;font-size:12px;color:#dc2626" onclick="excluirProtocoloProcesso('${id}')"><i class="bi bi-trash me-1"></i>Excluir protocolo</button></div>` : ''}
         </div>`;
     }
     toast('Protocolo salvo!', 'success');
@@ -9158,6 +9196,41 @@ function editarProtocoloProcesso(id) {
       <button class="btn btn-primary btn-sm" style="flex:1" onclick="salvarEdicaoProtocolo('${id}')"><i class="bi bi-floppy me-1"></i>Salvar</button>
       <button class="btn btn-outline btn-sm" onclick="renderProcessoDetalhe('${id}')">Cancelar</button>
     </div>`;
+}
+
+// V6.28 (admin): apaga o N° e a data do protocolo. O processo volta a contar como "sem protocolo";
+// o histórico ganha a linha "Protocolo excluído" (os registros antigos ficam, mas deixam de valer).
+async function excluirProtocoloProcesso(id) {
+  if (!isAdminUser()) { toast('Apenas administradores podem excluir o protocolo.', 'warning'); return; }
+  const p = window._processoDetalhe || {};
+  const ok = await confirmarModal({
+    titulo: 'Excluir número de protocolo',
+    mensagem: `Excluir o protocolo N° ${p.NumeroProtocolo || '—'}${p.DataProtocoloSistema ? ' (de ' + fmtDate(String(p.DataProtocoloSistema).split('T')[0]) + ')' : ''}? O processo volta a ficar sem protocolo (aba "A Protocolar", se o status for de protocolar). O status não é alterado.`,
+    okLabel: 'Excluir', okCor: '#dc2626', icone: 'bi-trash',
+  });
+  if (!ok) return;
+  showLoading();
+  try {
+    const proc = await App.graph.getItem(CONFIG.listas.processos, id);
+    const anterior = proc.NumeroProtocolo || '—';
+    let historico = [];
+    try { historico = JSON.parse(proc.HistoricoStatus || '[]'); } catch (e) {}
+    if (!Array.isArray(historico)) historico = [];
+    const agora = new Date();
+    historico.push({
+      data: agora.toLocaleDateString('pt-BR'),
+      hora: agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
+      status: `Protocolo excluído — N° ${anterior}`,
+      usuario: getCurrentUserName()
+    });
+    const updates = { NumeroProtocolo: '', DataProtocoloSistema: null, HistoricoStatus: JSON.stringify(historico) };
+    await App.graph.updateItem(CONFIG.listas.processos, id, updates);
+    App.invalidateCache('processos');
+    try { await registrarMovimentacao('Protocolo excluído', `${proc.TipoProcesso || ''} — ${proc.ClienteNome || ''}: N° ${anterior}`, proc.ClienteId); } catch (e) {}
+    if (window._processoDetalhe) Object.assign(window._processoDetalhe, updates);
+    toast('Número de protocolo excluído.', 'success');
+    await renderProcessoDetalhe(id);
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
 
 async function salvarEdicaoProtocolo(id) {
@@ -9813,11 +9886,12 @@ async function salvarPagamentoGRUHistorico(id) {
 }
 
 // Reverte/exclui um pagamento de GRU já registrado (apenas administradores).
-async function reverterPagamentoGRU(id) {
+async function reverterPagamentoGRU(id, origem) {
   if (!isAdminUser()) { toast('Apenas administradores podem reverter o pagamento da GRU.', 'warning'); return; }
+  const item = origem === 'gru' ? (window._gruHistorico || []).find(x => String(x.p.id) === String(id)) : null;
   const ok = await confirmarModal({
     titulo: 'Reverter Pagamento da GRU',
-    mensagem: 'Deseja reverter/excluir o pagamento registrado da GRU? O processo volta a aparecer em Pagamentos de GRU como pendente.',
+    mensagem: (item ? `${item.p.ClienteNome || ''} — ${item.p.TipoProcesso || ''} (${fmtMoeda(taxaGRUProcesso(item.p))}, pago em ${item.data ? fmtDate(item.data) : '—'}). ` : '') + 'Deseja reverter/excluir o pagamento registrado da GRU? O processo volta a aparecer em Pagamentos de GRU como pendente.',
     okLabel: 'Reverter', okCor: '#dc2626', icone: 'bi-arrow-counterclockwise',
   });
   if (!ok) return;
@@ -9838,7 +9912,8 @@ async function reverterPagamentoGRU(id) {
     }
     try { registrarMovimentacao('Reverter Pagamento GRU', `${proc.TipoProcesso || ''} — ${proc.ClienteNome || ''}`); } catch (e) {}
     toast('Pagamento da GRU revertido.', 'success');
-    await renderProcessoDetalhe(id);
+    if (origem === 'gru') await renderPagamentosGRU('historico');
+    else await renderProcessoDetalhe(id);
   } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
 
@@ -10619,18 +10694,93 @@ async function mudarOrdemPagamentosGRU(ordem) {
   await renderPagamentosGRU();
 }
 
-async function renderPagamentosGRU() {
+// V6.28: abas "Pendentes" e "Histórico de pagamentos"
+function _abasGRUHtml(aba, nPend, nHist) {
+  const b = (k, txt, n, icone) => `<button class="tab-btn ${aba === k ? 'active' : ''}" data-aba-gru="${k}" onclick="renderPagamentosGRU('${k}')"><i class="bi ${icone} me-1"></i>${txt} (${n})</button>`;
+  return `<div class="tabs" style="margin-bottom:14px">${b('pendentes', 'Pendentes', nPend, 'bi-hourglass-split')}${b('historico', 'Histórico de pagamentos', nHist, 'bi-clock-history')}</div>`;
+}
+// Processos com GRU paga (para o histórico), com quem registrou e quando
+function historicoPagamentosGRU(processos) {
+  return (processos || []).filter(p => p.GruPaga && !processoSemGRU(p)).map(p => {
+    let reg = null;
+    try { reg = [...(JSON.parse(p.HistoricoStatus || '[]') || [])].reverse().find(h => /^Pagamento GRU/.test((h && h.status) || '')) || null; } catch (e) {}
+    const data = normISO(p.DataPagamentoGRU || '') || (reg ? _histDataISO(reg) : '');
+    return { p, data: data ? data.slice(0, 10) : '', por: reg ? reg.usuario || '' : '', registradoEm: reg ? `${reg.data || ''}${reg.hora ? ' ' + reg.hora : ''}` : '' };
+  }).sort((a, b) => (b.data || '').localeCompare(a.data || '') || (a.p.ClienteNome || '').localeCompare(b.p.ClienteNome || '', 'pt-BR'));
+}
+function filtrarHistoricoGRU() {
+  const q = (document.getElementById('gru-hist-busca')?.value || '').toLowerCase().trim();
+  const per = document.getElementById('gru-hist-periodo')?.value || '90';
+  const lim = per === 'todos' ? '' : addDays(hojeISO(), -Number(per));
+  let lista = window._gruHistorico || [];
+  if (lim) lista = lista.filter(x => x.data && x.data >= lim);
+  if (q) lista = lista.filter(x => [x.p.ClienteNome, x.p.TipoProcesso, x.p.NumeroProtocolo, x.p.Responsavel, x.por].some(v => String(v || '').toLowerCase().includes(q)));
+  const total = lista.reduce((s, x) => s + taxaGRUProcesso(x.p), 0);
+  const res = document.getElementById('gru-hist-resumo');
+  if (res) res.textContent = `${lista.length} pagamento(s) · ${fmtMoeda(total)}`;
+  const box = document.getElementById('gru-hist-lista');
+  if (!box) return;
+  const admin = isAdminUser();
+  box.innerHTML = lista.length ? lista.map(({ p, data, por, registradoEm }) => `<div class="gru-hist-item" data-id="${esc(String(p.id))}" style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 20px;border-bottom:1px solid var(--border);font-size:13px;flex-wrap:wrap">
+      <div style="min-width:0;flex:1">
+        <a style="font-weight:700;cursor:pointer;color:var(--accent)" onclick="navigate('clientes/perfil',{id:'${escJs(String(p.ClienteId))}'})">${esc(p.ClienteNome || '—')}</a> —
+        <a style="cursor:pointer;color:var(--accent)" onclick="navigate('processos/detalhe',{id:'${escJs(String(p.id))}'})">${esc(p.TipoProcesso || '—')}</a>
+        <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;display:flex;gap:10px;flex-wrap:wrap">
+          ${p.Responsavel ? `<span><i class="bi bi-person me-1"></i>${esc(p.Responsavel)}</span>` : ''}
+          ${p.NumeroProtocolo ? `<span><i class="bi bi-hash"></i>Protocolo: ${esc(p.NumeroProtocolo)}</span>` : ''}
+          ${por ? `<span title="Registrado em ${esc(registradoEm)}"><i class="bi bi-check2-circle me-1"></i>Registrado por ${esc(por)}</span>` : ''}
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:12px;flex-shrink:0">
+        <div style="text-align:right">
+          <div style="font-weight:700;color:#16a34a">${fmtMoeda(taxaGRUProcesso(p))}</div>
+          <div style="font-size:11.5px;color:var(--text-muted)"><i class="bi bi-calendar-check me-1"></i>Pago em ${data ? fmtDate(data) : '—'}</div>
+        </div>
+        ${admin ? `<button class="btn btn-outline btn-sm btn-reverter-gru" style="color:#dc2626;border-color:#fca5a5;white-space:nowrap" onclick="reverterPagamentoGRU('${escJs(String(p.id))}','gru')" title="Desfaz o pagamento: a GRU volta para Pendentes"><i class="bi bi-arrow-counterclockwise me-1"></i>Reverter</button>` : ''}
+      </div>
+    </div>`).join('')
+    : '<div class="empty-state" style="padding:30px"><i class="bi bi-inbox"></i><p>Nenhum pagamento encontrado neste período.</p></div>';
+}
+
+async function renderPagamentosGRU(aba) {
   document.getElementById('page-title').textContent = 'Pagamentos de GRU';
+  aba = aba || window._abaGRU || 'pendentes';
+  if (!['pendentes', 'historico'].includes(aba)) aba = 'pendentes';
+  window._abaGRU = aba;
   const processos = await App.getProcessos();
+  const historicoGRU = historicoPagamentosGRU(processos);
+  window._gruHistorico = historicoGRU;
 
   // A GRU é independente do pagamento do cliente (orçamento/processo): só olha GruPaga.
   // Processos já PROTOCOLADOS aparecem sempre (mesmo que o status estivesse num estado "oculto"),
   // pois passaram da fase de documentos e a taxa da GRU fica pendente.
   const gruPendentes = processosGRUPendentes(processos);
   const el = document.getElementById('page-content');
+  const abas = _abasGRUHtml(aba, gruPendentes.length, historicoGRU.length);
+
+  if (aba === 'historico') {
+    const perAtual = window._gruHistPeriodo || '90';
+    el.innerHTML = `${abas}
+      <div class="card">
+        <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <h3><i class="bi bi-clock-history me-2"></i>Histórico de pagamentos de GRU</h3>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <input id="gru-hist-busca" placeholder="Buscar cliente, processo, protocolo..." oninput="filtrarHistoricoGRU()" style="min-width:220px" />
+            <select id="gru-hist-periodo" onchange="window._gruHistPeriodo=this.value;filtrarHistoricoGRU()">
+              ${[['30', 'Últimos 30 dias'], ['90', 'Últimos 90 dias'], ['365', 'Último ano'], ['todos', 'Todos']].map(([v, t]) => `<option value="${v}" ${perAtual === v ? 'selected' : ''}>${t}</option>`).join('')}
+            </select>
+            <span id="gru-hist-resumo" style="font-size:12px;color:var(--text-muted)"></span>
+          </div>
+        </div>
+        ${isAdminUser() ? '' : '<div style="font-size:12px;color:var(--text-muted);padding:8px 20px 0">Só administradores podem reverter um pagamento.</div>'}
+        <div class="card-body" style="padding:0" id="gru-hist-lista"></div>
+      </div>`;
+    filtrarHistoricoGRU();
+    return;
+  }
 
   if (!gruPendentes.length) {
-    el.innerHTML = `<div class="empty-state"><i class="bi bi-check-circle" style="font-size:48px;color:var(--success)"></i><p>Nenhuma GRU pendente. Tudo em dia!</p></div>`;
+    el.innerHTML = `${abas}<div class="empty-state"><i class="bi bi-check-circle" style="font-size:48px;color:var(--success)"></i><p>Nenhuma GRU pendente. Tudo em dia!</p></div>`;
     return;
   }
 
@@ -10663,7 +10813,7 @@ async function renderPagamentosGRU() {
   const taxaProcesso = p => taxaGRUProcesso(p);
   const taxaTotal = gruPendentes.reduce((s, p) => s + taxaProcesso(p), 0);
 
-  el.innerHTML = `
+  el.innerHTML = `${abas}
     <div class="card" style="margin-bottom:16px;padding:16px;display:flex;gap:32px;flex-wrap:wrap">
       <div>
         <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px">Total de Processos com GRU Pendente</div>
@@ -10765,7 +10915,7 @@ async function pagarGRUHoje(id) {
     });
     App.invalidateCache('processos');
     toast('Pagamento da GRU registrado para hoje!', 'success');
-    await renderPagamentosGRU();
+    await renderPagamentosGRU('pendentes');
   } catch(e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
 
@@ -14086,7 +14236,7 @@ function waRenderVincularLista() {
   const dig = termo.replace(/\D/g, '');
   const fonte = tipo === 'clube' ? (window._wa.clubes || []) : (window._wa.clientes || []);
   const rows = fonte
-    .filter(c => !termo || (c.Title || '').toLowerCase().includes(termo) || (dig.length >= 3 && String(c.Celular || c.Telefone || '').replace(/\D/g, '').includes(dig)))
+    .filter(c => !termo || (c.Title || '').toLowerCase().includes(termo) || (c.Apelido || '').toLowerCase().includes(termo) || (dig.length >= 3 && String(c.Celular || c.Telefone || '').replace(/\D/g, '').includes(dig)))
     .slice(0, 80)
     .map(c => `<div class="wa-item" onclick="waVincular('${escJs(String(c.id))}')">
       ${waAvatarHtml(c.Title, '', 40)}
@@ -24831,7 +24981,7 @@ function agBuscarCliente(txt) {
   const dig = t.replace(/\D/g, '');
   const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
   const nt = norm(t);
-  const achados = ctx.clientes.filter(c => (dig.length >= 3 && String(c.CPF || '').replace(/\D/g, '').includes(dig)) || norm(c.Title).includes(nt)).slice(0, 8);
+  const achados = ctx.clientes.filter(c => (dig.length >= 3 && String(c.CPF || '').replace(/\D/g, '').includes(dig)) || norm(c.Title).includes(nt) || norm(c.Apelido).includes(nt)).slice(0, 8);
   res.innerHTML = achados.length
     ? achados.map(c => `<button class="btn btn-outline btn-sm" style="display:block;width:100%;text-align:left;margin-bottom:4px" onclick="agEscolherCliente('${escJs(String(c.id))}')"><strong>${esc(c.Title || '')}</strong> <span style="color:var(--text-muted);font-size:12px">· CPF ${esc(agFmtCpf(c.CPF))}</span></button>`).join('')
     : '<div style="font-size:12px;color:var(--text-muted)">Nenhum cliente encontrado.</div>';
