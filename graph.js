@@ -13,6 +13,11 @@ class GraphService {
     // V6.29: leituras do mesmo arquivo feitas ao mesmo tempo compartilham um único download
     this._leiturasEmAndamento = {};
     this._tokenPendente = null;
+    // V6.30: última versão conhecida de cada arquivo (lida ou gravada nesta sessão), para as telas
+    // que só MOSTRAM dados. A atualização automática (a cada 45 s) apaga a cópia quando o arquivo muda.
+    this._recentes = {};
+    this._gerRec = {};
+    this._etagGravado = {};   // eTag que o OneDrive devolveu na última gravação deste computador
   }
 
   // V6.29: pedidos de token ao mesmo tempo esperam o mesmo pedido (e nunca abrem 2 janelas de login)
@@ -57,9 +62,12 @@ class GraphService {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), prazoMs);
     try {
+      const t0 = Date.now();
       const res = await fetch(url, { ...opcoes, signal: ctrl.signal });
+      const t1 = Date.now();
       const texto = await res.text();
-      return { ok: res.ok, status: res.status, texto, retryAfter: Number(res.headers.get('Retry-After')) || 0 };
+      // V6.30: resp = espera até o OneDrive começar a responder; dl = tempo baixando o conteúdo
+      return { ok: res.ok, status: res.status, texto, retryAfter: Number(res.headers.get('Retry-After')) || 0, resp: t1 - t0, dl: Date.now() - t1 };
     } catch (e) {
       if (e && e.name === 'AbortError') { const t = new Error(`tempo esgotado (${Math.round(prazoMs / 1000)} s)`); t.name = 'TimeoutError'; throw t; }
       throw e;
@@ -101,7 +109,10 @@ class GraphService {
   async _readFile(nome) {
     let pend = this._leiturasEmAndamento[nome];
     if (!pend) {
-      pend = this._lerTexto(nome).finally(() => { if (this._leiturasEmAndamento[nome] === pend) delete this._leiturasEmAndamento[nome]; });
+      const ger = this._gerRec[nome] || 0;
+      pend = this._lerTexto(nome)
+        .then(r => { if ((this._gerRec[nome] || 0) === ger) this._recentes[nome] = { texto: r.vazio ? '[]' : r.texto, em: Date.now() }; return r; })
+        .finally(() => { if (this._leiturasEmAndamento[nome] === pend) delete this._leiturasEmAndamento[nome]; });
       this._leiturasEmAndamento[nome] = pend;
     }
     const r = await pend;
@@ -120,7 +131,9 @@ class GraphService {
 
   async _lerTexto(nome, tentativa = 1, inicio = Date.now()) {
     try {
+      const tTk = Date.now();
       const token = await this.getToken();
+      const tk = Date.now() - tTk;
       const url = `${this._driveBase()}/${CONFIG.dataFolderPath}/${nome}.json:/content`;
       // sempre a versão mais nova (outros operadores)
       const res = await this._fetchComPrazo(url, { headers: { 'Authorization': `Bearer ${token}` }, cache: 'no-store' }, GraphService.PRAZO_LEITURA_MS);
@@ -129,6 +142,12 @@ class GraphService {
         // é falha transitória (não "arquivo novo"): não devolver [] para não
         // arriscar uma gravação seguinte apagar tudo.
         if (this._contagens[nome] > 0) {
+          // V6.30: o OneDrive às vezes devolve 404 por um instante; tenta de novo antes de desistir
+          if (tentativa < 3) {
+            this._diag({ tipo: 'leitura', nome, ms: Date.now() - inicio, ok: false, erro: 'HTTP 404 inesperado (tentando de novo)', tentativa });
+            await this._sleep(1500 * tentativa);
+            return this._lerTexto(nome, tentativa + 1, inicio);
+          }
           throw new Error(`Falha ao ler "${nome}" (HTTP 404 inesperado). Recarregue a página (Ctrl+F5).`);
         }
         return { vazio: true };
@@ -144,7 +163,7 @@ class GraphService {
       }
       if (!res.ok) throw new Error(`Erro ao ler ${nome}: HTTP ${res.status}`);
       const ms = Date.now() - inicio;
-      if (ms > GraphService.LENTO_MS || tentativa > 1) this._diag({ tipo: 'leitura', nome, ms, ok: true, tentativa, kb: Math.round(res.texto.length / 1024) });
+      if (ms > GraphService.LENTO_MS || tentativa > 1) this._diag({ tipo: 'leitura', nome, ms, ok: true, tentativa, kb: Math.round(res.texto.length / 1024), tk, resp: res.resp, dl: res.dl });
       return { texto: res.texto };
     } catch (e) {
       if ((e.name === 'TypeError' || e.name === 'TimeoutError') && tentativa < 3) {
@@ -166,15 +185,17 @@ class GraphService {
     (window._gravacoesLocais = window._gravacoesLocais || {})[nome] = Date.now();
     // Uma leitura deste arquivo que começou ANTES da gravação não pode ser reaproveitada depois dela
     delete this._leiturasEmAndamento[nome];
+    this._gerRec[nome] = (this._gerRec[nome] || 0) + 1;
     const inicio = opcoes._inicio || Date.now();
     try {
       const token = await this.getToken();
       const url = `${this._driveBase()}/${CONFIG.dataFolderPath}/${nome}.json:/content`;
       // Gravar o arquivo inteiro de novo é seguro de repetir (o resultado é o mesmo)
+      const corpo = JSON.stringify(dados);
       const res = await this._fetchComPrazo(url, {
         method: 'PUT',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(dados)
+        body: corpo
       }, GraphService.PRAZO_GRAVACAO_MS);
       if (!res.ok) {
         if (res.status === 401 && tentativa < 3) {
@@ -191,6 +212,10 @@ class GraphService {
       }
       // Gravou com sucesso: atualiza a contagem conhecida desta coleção.
       this._registrarContagem(nome, dados);
+      this._gerRec[nome] = (this._gerRec[nome] || 0) + 1;
+      this._recentes[nome] = { texto: corpo, em: Date.now() };
+      try { const j = JSON.parse(res.texto); if (j && j.eTag) this._etagGravado[nome] = j.eTag; } catch (e) {}
+      try { if (typeof window !== 'undefined' && typeof window.aoGravarArquivo === 'function') window.aoGravarArquivo(nome); } catch (e) {}
       const ms = Date.now() - inicio;
       if (ms > GraphService.LENTO_MS || tentativa > 1) this._diag({ tipo: 'gravacao', nome, ms, ok: true, tentativa });
     } catch (e) {
@@ -205,6 +230,21 @@ class GraphService {
       }
       throw e;
     }
+  }
+
+  // V6.30: para telas que só MOSTRAM dados. Usa a última versão conhecida do arquivo (lida ou gravada
+  // há menos de maxMs); a atualização automática apaga a cópia assim que o arquivo muda no OneDrive.
+  // NUNCA usar antes de gravar (ler → alterar → gravar continua com _readFile, sempre atualizado).
+  async lerRecente(nome, maxMs = 180000) {
+    const r = this._recentes[nome];
+    if (r && Date.now() - r.em <= maxMs) {
+      try { return JSON.parse(r.texto); } catch (e) {}
+    }
+    return this._readFile(nome);
+  }
+  invalidarRecente(nome) {
+    delete this._recentes[nome];
+    this._gerRec[nome] = (this._gerRec[nome] || 0) + 1;
   }
 
   // ---- OPERAÇÕES DE DADOS ----
