@@ -10,17 +10,26 @@ const App = {
 
   // Cache de dados (evita recarregar a cada navegação)
   _cache: { clientes: null, armas: null, documentos: null, processos: null, clubes: null },
-  invalidateCache(tipo) { if (tipo) this._cache[tipo] = null; else this._cache = { clientes: null, armas: null, documentos: null, processos: null, clubes: null }; },
+  invalidateCache(tipo) {
+    const tipos = tipo ? [tipo] : Object.keys(this._cache);
+    tipos.forEach(t => { this._cache[t] = null; delete this._cachePend[t]; this._cacheGer[t] = (this._cacheGer[t] || 0) + 1; });
+  },
 
-  // Dados guardados na memória por no máximo 2 minutos (outros operadores também alteram);
-  // a atualização automática apaga antes, assim que percebe a mudança no arquivo.
-  _cacheEm: {},
+  // Dados guardados na memória por até 5 minutos (V6.29; antes 2). A atualização automática
+  // confere a cada 45 s se o arquivo mudou e apaga a memória na hora, então não fica desatualizado.
+  // V6.29: se a mesma lista já está sendo baixada (ex.: menu + página ao mesmo tempo), espera esse download.
+  _cacheEm: {}, _cachePend: {}, _cacheGer: {},
   async _doCache(tipo) {
-    if (!this._cache[tipo] || Date.now() - (this._cacheEm[tipo] || 0) > 120000) {
-      this._cache[tipo] = await this.graph.getItems(CONFIG.listas[tipo]);
-      this._cacheEm[tipo] = Date.now();
+    if (this._cache[tipo] && Date.now() - (this._cacheEm[tipo] || 0) <= 300000) return this._cache[tipo];
+    if (!this._cachePend[tipo]) {
+      const ger = this._cacheGer[tipo] || 0;
+      const p = this.graph.getItems(CONFIG.listas[tipo]).then(l => {
+        if ((this._cacheGer[tipo] || 0) === ger) { this._cache[tipo] = l; this._cacheEm[tipo] = Date.now(); }
+        return l;
+      }).finally(() => { if (this._cachePend[tipo] === p) delete this._cachePend[tipo]; });
+      this._cachePend[tipo] = p;
     }
-    return this._cache[tipo];
+    return this._cachePend[tipo];
   },
   async getClientes()   { const l = await this._doCache('clientes'); atualizarClientesVIP(l); return l; },
   async getArmas()      { return this._doCache('armas'); },
@@ -489,8 +498,40 @@ function toast(msg, type = 'info') {
   document.getElementById('toast-container').appendChild(el);
   setTimeout(() => el.remove(), 4000);
 }
-function showLoading() { document.getElementById('loading-overlay').style.display = 'flex'; }
-function hideLoading() { document.getElementById('loading-overlay').style.display = 'none'; }
+// V6.29: se demorar, a tela de carregando explica o que está esperando e, depois de 25 s, oferece "Tentar de novo".
+function showLoading() {
+  const ov = document.getElementById('loading-overlay');
+  if (!ov) return;
+  const jaAberta = ov.style.display === 'flex';
+  ov.style.display = 'flex';
+  if (jaAberta && window._loadingTimers) return;
+  (window._loadingTimers || []).forEach(clearTimeout);
+  const msg = () => {
+    let el = document.getElementById('loading-msg');
+    if (!el) { el = document.createElement('div'); el.id = 'loading-msg'; ov.appendChild(el); }
+    return el;
+  };
+  const esperando = () => {
+    const arqs = (App.graph && typeof App.graph.arquivosEmLeitura === 'function') ? App.graph.arquivosEmLeitura() : [];
+    return arqs.length ? `<div style="font-size:12px;opacity:.85;margin-top:4px">Aguardando o OneDrive: ${arqs.map(esc).join(', ')}</div>` : '';
+  };
+  window._loadingInicio = Date.now();
+  window._loadingTimers = [
+    setTimeout(() => { msg().innerHTML = `Ainda carregando… a conexão está mais lenta que o normal.${esperando()}`; }, 8000),
+    setTimeout(() => {
+      msg().innerHTML = `Está demorando bastante.${esperando()}<div style="margin-top:10px"><button class="btn btn-sm" id="loading-tentar" style="background:#fff;color:#1a2e44;border:none;font-weight:700">Tentar de novo</button></div>`;
+      const b = document.getElementById('loading-tentar');
+      if (b) b.onclick = () => { if (typeof registrarLentidao === 'function') registrarLentidao({ tipo: 'pagina', nome: getRoute().page, ms: Date.now() - (window._loadingInicio || Date.now()), ok: false, erro: 'usuário clicou em Tentar de novo' }); hideLoading(); renderPage(); };
+    }, 25000),
+  ];
+}
+function hideLoading() {
+  const ov = document.getElementById('loading-overlay');
+  if (ov) ov.style.display = 'none';
+  (window._loadingTimers || []).forEach(clearTimeout);
+  window._loadingTimers = null;
+  document.getElementById('loading-msg')?.remove();
+}
 
 // ---- ROTEADOR ----
 window._navStack = [];
@@ -564,6 +605,7 @@ async function renderPage() {
   const btnBack = document.getElementById('btn-back-nav');
   if (btnBack) btnBack.style.display = (window._navStack && window._navStack.length > 0) ? '' : 'none';
 
+  const _inicioPagina = Date.now(), _silenciosa = !!window._renderSilencioso;
   try {
     showLoading();
     switch (page) {
@@ -612,8 +654,11 @@ async function renderPage() {
   } catch (e) {
     document.getElementById('page-content').innerHTML = `<div class="empty-state"><i class="bi bi-exclamation-triangle"></i><p>Erro ao carregar a página: ${esc(e.message)}</p><button class="btn btn-primary" style="margin-top:12px" onclick="navigate(window.location.hash.replace('#','').split('?')[0]||'painel')"><i class="bi bi-arrow-clockwise me-1"></i>Tentar novamente</button></div>`;
     console.error(e);
+    if (typeof registrarLentidao === 'function') registrarLentidao({ tipo: 'pagina', nome: page, ms: Date.now() - _inicioPagina, ok: false, erro: e.message });
   } finally {
     hideLoading();
+    const ms = Date.now() - _inicioPagina;
+    if (!_silenciosa && ms > 6000 && typeof registrarLentidao === 'function') registrarLentidao({ tipo: 'pagina', nome: page, ms, ok: true });
   }
 }
 
@@ -5341,7 +5386,7 @@ function onTipoProcessoChange(tipo, skipValor = false) {
   } else if (tipo === 'Exclusão de Atividade') {
     camposEl.innerHTML = buildCamposInclusaoExclusaoAtividade(clienteId, true);
   } else if (tipo === 'Mudança de Acervo' || ehRenovacaoCRAF(tipo) || tipo === 'Segunda via de CRAF') {
-    camposEl.innerHTML = buildCamposArmaSelector(armasOpts);
+    camposEl.innerHTML = buildCamposArmaSelector(tipo === 'Mudança de Acervo' ? armasOptsComCalibre(_processoArmasCache) : armasOpts);
     if (tipo === 'Mudança de Acervo') camposEl.innerHTML += buildCamposMudancaAcervo(_processoClienteCategoria);
   } else if (TIPOS_TRANSFERENCIA.includes(tipo)) {
     camposEl.innerHTML = buildCamposTransferencia(armasOpts, tipo);
@@ -5651,20 +5696,12 @@ function buildCamposMudancaAcervo(categoriasCliente = []) {
       <div><label>Acervo Atual</label><input name="proc_acervoAtual" placeholder="Preenchido automaticamente..." readonly /></div>
       <div><label>Acervo de Destino</label><select name="proc_acervoDestino"><option value="">Selecione...</option>${acervoOpts}</select></div>
     </div>
-    <div style="margin-top:20px">
-      <div style="font-size:13px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:12px;padding-bottom:6px;border-bottom:1px solid var(--border)">Dados Adicionais</div>
-      <div class="form-grid">
-        <div><label>Empresa/Órgão de Trabalho</label><input name="proc_empresaAdicional" /></div>
-        <div><label>CNPJ/CPF</label><input name="proc_cnpjCpfAdicional" oninput="this.value=fmtCNPJouCPF(this.value)" maxlength="18" /></div>
-        <div style="grid-column:span 2"><label>Endereço Comercial</label><input name="proc_endComercialAdicional" /></div>
-        <div><label>Número</label><input name="proc_numComercialAdicional" /></div>
-        <div><label>CEP</label><input name="proc_cepComercialAdicional" oninput="this.value=fmtCEP(this.value)" maxlength="9" /></div>
-        <div><label>UF</label><input name="proc_ufComercialAdicional" maxlength="2" style="text-transform:uppercase" /></div>
-        <div><label>Município</label><input name="proc_municipioComercialAdicional" /></div>
-        <div><label>Bairro</label><input name="proc_bairroComercialAdicional" /></div>
-      </div>
-    </div>
   </div>`;
+}
+
+// Opções de arma com o calibre (usado na Mudança de Acervo). O valor é o mesmo das outras listas.
+function armasOptsComCalibre(armas) {
+  return (armas || []).map(a => `<option value="${a.id}|${esc(a.AtividadeCadastrada||'')}|${esc(a.Marca||'')}|${esc(a.Modelo||'')}">${a.Especie ? esc(a.Especie)+' · ' : ''}${esc(a.Marca||'')} ${esc(a.Modelo||'')}${a.Calibre ? ' · Cal. '+esc(a.Calibre) : ''}${a.NumeroSerie ? ' ('+esc(a.NumeroSerie)+')' : ''} — ${esc(a.AtividadeCadastrada||'')}</option>`).join('');
 }
 
 function buildCamposTransferencia(armasOpts, tipo) {
@@ -6029,6 +6066,14 @@ function coletarDadosEspecificos(tipo, formId = 'form-processo') {
   return d;
 }
 
+// Processo novo: se o checklist já está completo (ou não tem itens), abre direto como "A Protocolar".
+// Só troca os status "de espera" (Parado / Aguardando Documentos); um status escolhido de propósito fica.
+function statusInicialPeloChecklist(status, checklist) {
+  const lista = Array.isArray(checklist) ? checklist : [];
+  const completo = !lista.length || lista.every(i => i && i.concluido);
+  return (completo && ['Parado', 'Aguardando Documentos'].includes(status)) ? 'A Protocolar' : status;
+}
+
 async function salvarProcesso(e) {
   e.preventDefault();
   const fd = new FormData(e.target);
@@ -6049,6 +6094,7 @@ async function salvarProcesso(e) {
     } catch (e) {}
   }
 
+  const statusInicial = statusInicialPeloChecklist(fd.get('Status'), checklist);
   const fields = {
     Title:                  `${tipoProc} — ${cliente.Title}`,
     ClienteId:              clienteId,
@@ -6057,7 +6103,7 @@ async function salvarProcesso(e) {
     Responsavel:            fd.get('Responsavel') || '',
     DataAbertura:           fd.get('DataAbertura') || null,
     DataPrazo:              fd.get('DataPrazo') || null,
-    Status:                 fd.get('Status'),
+    Status:                 statusInicial,
     DataUltimaConferencia:  fd.get('DataUltimaConferencia') || null,
     ValorProcesso:          parseFloat(fd.get('ValorProcesso')) || null,
     TipoPagamento:          fd.get('TipoPagamento') || 'À vista',
@@ -6073,7 +6119,7 @@ async function salvarProcesso(e) {
     HistoricoStatus:        JSON.stringify([{
       data:    new Date().toLocaleDateString('pt-BR'),
       hora:    new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
-      status:  fd.get('Status'),
+      status:  statusInicial,
       usuario: App.account?.name || App.account?.username || 'Desconhecido'
     }]),
   };
@@ -6097,7 +6143,7 @@ async function salvarProcesso(e) {
   try {
     const created = await App.graph.createItem(CONFIG.listas.processos, fields);
     App.invalidateCache('processos');
-    toast('Processo criado!', 'success');
+    toast(statusInicial !== fd.get('Status') ? 'Processo criado como "A Protocolar" (checklist completo).' : 'Processo criado!', 'success');
     registrarMovimentacao('Novo Processo', `${tipoProc} — ${fields.ClienteNome||''}`);
     if (demandaId) await verificarConclusaoDemanda(demandaId);
     navigate('processos/detalhe', { id: created.id });
@@ -8229,6 +8275,7 @@ function _camposArmaDeDados(dados, p, atividade) {
 async function criarProcessoAutomatico(pai, tipo, dadosBase, subTipo) {
   const dados = { ...(dadosBase || {}), geradoAutomatico: true, processoPaiId: String(pai.id) };
   const checklist = buildChecklistItems(tipo, subTipo || null);
+  const statusIni = statusInicialPeloChecklist('Parado', checklist);
   const hoje = new Date();
   const fields = {
     Title:        `${tipo} — ${pai.ClienteNome || ''}`,
@@ -8237,11 +8284,11 @@ async function criarProcessoAutomatico(pai, tipo, dadosBase, subTipo) {
     TipoProcesso: tipo,
     Responsavel:  pai.Responsavel || '',
     DataAbertura: hoje.toISOString().split('T')[0],
-    Status:       'Parado',
+    Status:       statusIni,
     ValorProcesso: 0,
     ChecklistJSON: JSON.stringify(checklist),
     DadosEspecificosJSON: JSON.stringify(dados),
-    HistoricoStatus: JSON.stringify([{ data: hoje.toLocaleDateString('pt-BR'), hora: hoje.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), status: 'Parado', usuario: 'Sistema (automático)' }]),
+    HistoricoStatus: JSON.stringify([{ data: hoje.toLocaleDateString('pt-BR'), hora: hoje.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), status: statusIni, usuario: 'Sistema (automático)' }]),
   };
   const criado = await App.graph.createItem(CONFIG.listas.processos, fields);
   // Registra p/ o popup de aviso ao operador (valor atrelado vem do processo de origem)
@@ -11900,6 +11947,7 @@ async function renderConfiguracoes(view) {
   if (view === 'tipos-processo') return renderConfigTiposProcesso();
   if (view === 'painel') return renderConfigPainel();
   if (view === 'informativos') return renderConfigInformativos();
+  if (view === 'diagnostico') return renderConfigDiagnostico();
 
   const el = document.getElementById('page-content');
   el.innerHTML = `
@@ -11972,6 +12020,13 @@ async function renderConfiguracoes(view) {
           <i class="bi bi-grid-1x2-fill" style="font-size:36px;color:#2563eb"></i>
           <h3 style="margin:12px 0 6px;font-size:16px">Painel Gerencial</h3>
           <p style="font-size:13px;color:var(--text-muted);margin:0">Status dos cards de cobrança, revisão obrigatória dos processos e Assistente Gerencial.</p>
+        </div>
+      </div>
+      <div class="card" style="cursor:pointer" onclick="renderConfiguracoes('diagnostico')" id="cfg-card-diagnostico">
+        <div class="card-body" style="text-align:center;padding:28px 16px">
+          <i class="bi bi-speedometer2" style="font-size:36px;color:#b45309"></i>
+          <h3 style="margin:12px 0 6px;font-size:16px">Diagnóstico de lentidão</h3>
+          <p style="font-size:13px;color:var(--text-muted);margin:0">Quando e onde o sistema demorou para carregar, por usuário, arquivo e hora do dia.</p>
         </div>
       </div>
       <div class="card" style="cursor:pointer" onclick="renderConfiguracoes('informativos')" id="cfg-card-informativos">
@@ -13095,20 +13150,48 @@ async function waIdToken(forcar = false) {
   window._waUltimoToken = r.idToken;
   return r.idToken;
 }
+// V6.29: toda chamada ao servidor do WhatsApp tem prazo (antes podia esperar para sempre).
+// Padrão 30 s; operações demoradas (envio de arquivo, varredura de documentos, relatórios...) 2 min.
+const WA_PRAZO_PADRAO_MS = 30000;
+function _waPrazo(path, opts) {
+  if (opts && opts.prazoMs) return opts.prazoMs;
+  if (/^\/(send-media|forward|docs-portal|relatorios|recuperar|habitualidades|agenda\/gestao\/(agendar|enviar-vagas))/.test(path)) return 120000;
+  if (opts && typeof opts.body === 'string' && opts.body.length > 200000) return 180000;
+  return WA_PRAZO_PADRAO_MS;
+}
 async function waApi(path, opts = {}, _tentativa = 0) {
   const token = await waIdToken(_tentativa > 0);
-  const res = await fetch(CONFIG.waGatewayUrl + path, {
-    ...opts,
-    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, ...(opts.headers || {}) },
-  });
-  if (res.status === 401 && _tentativa === 0) return waApi(path, opts, 1); // token recusado: renova e tenta de novo
-  if (!res.ok) {
-    let j = null; try { j = await res.json(); } catch (e) {}
-    const err = new Error((j && j.error) || ('HTTP ' + res.status));
-    err.status = res.status; err.dados = j; // detalhes do servidor (ex.: agenda "ja-agendado")
-    throw err;
-  }
-  return res.json();
+  const { prazoMs, ...fetchOpts } = opts || {};
+  const prazo = _waPrazo(path, opts);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), prazo);
+  const inicio = Date.now();
+  try {
+    const res = await fetch(CONFIG.waGatewayUrl + path, {
+      ...fetchOpts,
+      signal: ctrl.signal,
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, ...(fetchOpts.headers || {}) },
+    });
+    if (res.status === 401 && _tentativa === 0) { clearTimeout(timer); return waApi(path, opts, 1); } // token recusado: renova e tenta de novo
+    if (!res.ok) {
+      let j = null; try { j = await res.json(); } catch (e) {}
+      const err = new Error((j && j.error) || ('HTTP ' + res.status));
+      err.status = res.status; err.dados = j; // detalhes do servidor (ex.: agenda "ja-agendado")
+      throw err;
+    }
+    const dados = await res.json();
+    const ms = Date.now() - inicio;
+    if (ms > 8000 && typeof registrarLentidao === 'function') registrarLentidao({ tipo: 'whatsapp', nome: path.split('?')[0], ms, ok: true });
+    return dados;
+  } catch (e) {
+    if (e && e.name === 'AbortError') {
+      if (typeof registrarLentidao === 'function') registrarLentidao({ tipo: 'whatsapp', nome: path.split('?')[0], ms: Date.now() - inicio, ok: false, erro: 'tempo esgotado' });
+      const t = new Error(`O servidor do WhatsApp não respondeu a tempo (${Math.round(prazo / 1000)} s).`);
+      t.status = 0; t.tempoEsgotado = true;
+      throw t;
+    }
+    throw e;
+  } finally { clearTimeout(timer); }
 }
 
 function waNorm(m) {
@@ -20295,6 +20378,8 @@ async function criarProcessosCascata() {
         const docCrafIds = {};
         armaIds.forEach(v => { const aid = String(v).split('|')[0]; const doc = crafDoProcessoRenovacao({ ClienteId: d.clienteId }, { armaId: aid }, docsCli, aid); if (doc) docCrafIds[aid] = String(doc.id); });
         const dadosEsp = { armaId: armaIds[0], armaIds, acervo, docCrafIds };
+        const chkCraf = checklistRenovacaoCRAF(item.tipo, [acervo]);
+        const stCraf = statusInicialPeloChecklist('Parado', chkCraf);
         await App.graph.createItem(CONFIG.listas.processos, {
           Title:        `${item.tipo} — ${cliente.Title || ''}`,
           ClienteId:    d.clienteId,
@@ -20302,13 +20387,13 @@ async function criarProcessosCascata() {
           TipoProcesso: item.tipo,
           Responsavel:  d.operador || '',
           DataAbertura: hoje,
-          Status:       'Parado',
+          Status:       stCraf,
           ValorProcesso: valorProc,
-          ChecklistJSON: JSON.stringify(checklistRenovacaoCRAF(item.tipo, [acervo])),
+          ChecklistJSON: JSON.stringify(chkCraf),
           DadosEspecificosJSON: JSON.stringify(dadosEsp),
           demandaId:    String(demandaId),
           demandaNumero: d.numero || null,
-          HistoricoStatus: JSON.stringify([{ data: new Date().toLocaleDateString('pt-BR'), hora: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), status: 'Parado', usuario: getCurrentUserName() }]),
+          HistoricoStatus: JSON.stringify([{ data: new Date().toLocaleDateString('pt-BR'), hora: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), status: stCraf, usuario: getCurrentUserName() }]),
         });
         continue;
       }
@@ -20322,6 +20407,7 @@ async function criarProcessosCascata() {
         dadosEsp.acervo = String(linha.arma).split('|')[1] || '';
       }
       const checklist = buildChecklistItems(item.tipo, eGuia ? (linha.tipoGuia || null) : null);
+      const stIni = statusInicialPeloChecklist('Parado', checklist);
       const fields = {
         Title:        `${item.tipo} — ${cliente.Title || ''}`,
         ClienteId:    d.clienteId,
@@ -20329,13 +20415,13 @@ async function criarProcessosCascata() {
         TipoProcesso: item.tipo,
         Responsavel:  d.operador || '',
         DataAbertura: hoje,
-        Status:       'Parado',
+        Status:       stIni,
         ValorProcesso: valorProc,
         ChecklistJSON: JSON.stringify(checklist),
         DadosEspecificosJSON: JSON.stringify(dadosEsp),
         demandaId:    String(demandaId),
         demandaNumero: d.numero || null,
-        HistoricoStatus: JSON.stringify([{ data: new Date().toLocaleDateString('pt-BR'), hora: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), status: 'Parado', usuario: getCurrentUserName() }]),
+        HistoricoStatus: JSON.stringify([{ data: new Date().toLocaleDateString('pt-BR'), hora: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), status: stIni, usuario: getCurrentUserName() }]),
       };
       await App.graph.createItem(CONFIG.listas.processos, fields);
       idxGlobal += grupo.length;
@@ -24140,6 +24226,14 @@ async function moverRenovacaoCRAF(clienteId, destino) {
 const ATUALIZACAO_INTERVALO_MS = 45 * 1000;
 const VERSAO_INTERVALO_MS = 5 * 60 * 1000;
 // Páginas que não são redesenhadas sozinhas (formulários, WhatsApp — que já é em tempo real — etc.)
+// V6.29: arquivos de REGISTRO mudam o tempo todo (cada ação grava em "movimentacoes", cada login em
+// "acessos_portal"...). Antes, qualquer mudança fazia a página de todos os outros operadores ser
+// redesenhada e baixada de novo a cada 45 s. Agora esses arquivos só redesenham a página que os mostra.
+const ARQUIVOS_SEM_REDESENHO = /^(movimentacoes|acessos_portal|notificacoes|clientes_historico|armas_historico|documentos_historico|relatorios_whatsapp|migracoes|validades_avisados|whatsapp_[a-z_]+|revisao_[a-z0-9_]+|informativos_lidos_[a-z0-9_]+|informativos_respostas_[a-z0-9_]+|diag_lentidao_[a-z0-9_]+)$/;
+const PAGINA_DO_ARQUIVO = { movimentacoes: 'registro-movimentacoes', acessos_portal: 'acessos-portal' };
+function arquivosQueRedesenham(nomes, pagina) {
+  return (nomes || []).filter(n => !ARQUIVOS_SEM_REDESENHO.test(n) || PAGINA_DO_ARQUIVO[n] === pagina);
+}
 const PAGINAS_SEM_ATUALIZACAO = /(^|\/)(novo|editar|importar)$|^whatsapp$|^orcamento\/|^importar-documentos$|^configuracoes$|^anotacoes$/;
 window._paginaEditada = false;
 
@@ -24212,9 +24306,9 @@ async function _conferirMudancasDados() {
   try {
     const token = await App.graph.getToken();
     const url = `${App.graph._driveBase()}/${CONFIG.dataFolderPath}:/children?$select=name,eTag,lastModifiedDateTime&$top=999`;
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
-    if (!res.ok) return;
-    itens = (await res.json()).value || [];
+    const r = await App.graph._fetchComPrazo(url, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }, 20000);
+    if (!r.ok) return;
+    itens = JSON.parse(r.texto).value || [];
   } catch (e) { return; }
   const agora = {};
   itens.filter(i => /\.json$/i.test(i.name)).forEach(i => { agora[i.name.replace(/\.json$/i, '')] = i.eTag || i.lastModifiedDateTime; });
@@ -24227,8 +24321,11 @@ async function _conferirMudancasDados() {
   const deOutros = mudados.filter(n => !(locais[n] && Date.now() - locais[n] < ATUALIZACAO_INTERVALO_MS + 15000));
   mudados.forEach(n => { if (n in App._cache) App.invalidateCache(n); });
   if (!deOutros.length) return;
-  atualizarBadgesSidebar();
+  if (deOutros.includes('notificacoes') && typeof atualizarBadgeNotificacoes === 'function') atualizarBadgeNotificacoes();
   const { page } = getRoute();
+  const relevantes = arquivosQueRedesenham(deOutros, page);
+  if (!relevantes.length) return;   // só arquivos de registro mudaram: não precisa baixar tudo de novo
+  atualizarBadgesSidebar();
   if (PAGINAS_SEM_ATUALIZACAO.test(page)) return;
   if (_usuarioOcupado()) {
     _mostrarFaixaAtualizacao('Outro operador alterou dados.', () => { window._paginaEditada = false; _redesenharPaginaSilencioso(); });
@@ -24236,6 +24333,91 @@ async function _conferirMudancasDados() {
   }
   document.getElementById('faixa-atualizacao')?.remove();
   await _redesenharPaginaSilencioso();
+}
+
+// ============================================================
+// V6.29: DIAGNÓSTICO DE LENTIDÃO
+// Guarda neste computador cada leitura/gravação lenta (> 4 s), falha, página lenta (> 6 s) ou
+// chamada lenta ao servidor do WhatsApp. A cada 10 min envia para o arquivo diag_lentidao_<usuario>,
+// e os administradores veem tudo em Configurações › Diagnóstico de lentidão.
+// ============================================================
+const DIAG_CHAVE = 'cac_diag_lentidao';
+function registrarLentidao(ev) {
+  try {
+    const lista = JSON.parse(localStorage.getItem(DIAG_CHAVE) || '[]');
+    let pagina = ''; try { pagina = getRoute().page; } catch (e) {}
+    lista.push({ em: Date.now(), pagina, online: navigator.onLine !== false, ...ev, ms: Math.round(Number(ev && ev.ms) || 0) });
+    localStorage.setItem(DIAG_CHAVE, JSON.stringify(lista.slice(-300)));
+    window._diagPendente = true;
+  } catch (e) {}
+}
+window.registrarLentidao = registrarLentidao;
+async function enviarDiagnosticoLentidao() {
+  if (!window._diagPendente || !App.account || !App.graph) return;
+  window._diagPendente = false;
+  let local = [];
+  try { local = JSON.parse(localStorage.getItem(DIAG_CHAVE) || '[]'); } catch (e) {}
+  if (!local.length) return;
+  const arq = 'diag_lentidao_' + slugUsuario(getCurrentUserName());
+  try {
+    const r = await App.graph._readFile(arq).catch(() => []);
+    const remoto = Array.isArray(r) ? r : [];
+    const chave = x => `${x.em}|${x.tipo}|${x.nome}`;
+    const vistos = new Set(remoto.map(chave));
+    const junto = remoto.concat(local.filter(x => !vistos.has(chave(x)))).sort((a, b) => a.em - b.em).slice(-500);
+    await App.graph._writeFile(arq, junto, 1, { forcar: true });
+  } catch (e) { window._diagPendente = true; }
+}
+window.addEventListener('pagehide', () => { /* o envio fica para a próxima abertura (localStorage guarda) */ });
+
+const DIAG_TIPOS = { leitura: 'Leitura OneDrive', gravacao: 'Gravação OneDrive', token: 'Login Microsoft', pagina: 'Página', whatsapp: 'Servidor WhatsApp' };
+async function renderConfigDiagnostico() {
+  const el = document.getElementById('page-content');
+  const dias = Number(window._diagDias || 7);
+  const usuarios = RESPONSAVEIS.slice();
+  const regs = await Promise.all(usuarios.map(u => App.graph._readFile('diag_lentidao_' + slugUsuario(u)).then(r => Array.isArray(r) ? r : []).catch(() => [])));
+  // os registros deste computador que ainda não foram enviados também entram
+  let local = []; try { local = JSON.parse(localStorage.getItem(DIAG_CHAVE) || '[]'); } catch (e) {}
+  const eu = getCurrentUserName();
+  const desde = Date.now() - dias * 86400000;
+  const todos = [];
+  usuarios.forEach((u, k) => regs[k].forEach(x => todos.push({ ...x, usuario: u })));
+  const ja = new Set(todos.filter(x => x.usuario === eu).map(x => `${x.em}|${x.tipo}|${x.nome}`));
+  local.forEach(x => { if (!ja.has(`${x.em}|${x.tipo}|${x.nome}`)) todos.push({ ...x, usuario: eu }); });
+  const lista = todos.filter(x => x.em >= desde).sort((a, b) => b.em - a.em);
+  const conta = (f) => { const m = {}; lista.forEach(x => { const k = f(x); m[k] = (m[k] || 0) + 1; }); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
+  const falhas = lista.filter(x => !x.ok).length;
+  const media = lista.length ? Math.round(lista.reduce((s, x) => s + (x.ms || 0), 0) / lista.length / 100) / 10 : 0;
+  const porHora = Array.from({ length: 24 }, (_, h) => lista.filter(x => new Date(x.em).getHours() === h).length);
+  const maxH = Math.max(1, ...porHora);
+  const tabela = (titulo, pares, rotulo) => `<div class="card" style="margin:0"><div class="card-header"><h3 style="font-size:14px">${titulo}</h3></div><div class="card-body" style="padding:8px 14px">
+      ${pares.length ? pares.slice(0, 10).map(([k, n]) => `<div style="display:flex;justify-content:space-between;font-size:13px;padding:3px 0;border-bottom:1px solid var(--border)"><span>${esc(rotulo ? rotulo(k) : k)}</span><strong>${n}</strong></div>`).join('') : '<div style="font-size:12px;color:var(--text-muted)">Nada registrado.</div>'}</div></div>`;
+  el.innerHTML = `
+    <button class="btn btn-ghost btn-sm" style="margin-bottom:12px" onclick="renderConfiguracoes('menu')"><i class="bi bi-arrow-left me-1"></i>Voltar</button>
+    <div class="card" style="margin-bottom:14px"><div class="card-body" style="display:flex;gap:28px;flex-wrap:wrap;align-items:center">
+      <div><div style="font-size:12px;color:var(--text-muted)">Ocorrências (${dias} dias)</div><div id="diag-total" style="font-size:24px;font-weight:800;color:var(--accent)">${lista.length}</div></div>
+      <div><div style="font-size:12px;color:var(--text-muted)">Falhas / tempo esgotado</div><div style="font-size:24px;font-weight:800;color:#dc2626">${falhas}</div></div>
+      <div><div style="font-size:12px;color:var(--text-muted)">Tempo médio</div><div style="font-size:24px;font-weight:800;color:#b45309">${media} s</div></div>
+      <div style="margin-left:auto">Período: <select id="diag-dias" onchange="window._diagDias=this.value;renderConfigDiagnostico()">${[1, 7, 30].map(d => `<option value="${d}" ${d === dias ? 'selected' : ''}>${d === 1 ? 'Hoje e ontem' : 'Últimos ' + d + ' dias'}</option>`).join('')}</select></div>
+    </div>
+    <div style="font-size:12px;color:var(--text-muted);padding:0 20px 12px">Registra só o que demorou (leituras e gravações acima de 4 s, páginas acima de 6 s, servidor do WhatsApp acima de 8 s) ou falhou. Cada computador envia seus registros a cada 10 minutos.</div></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin-bottom:14px">
+      ${tabela('Por usuário', conta(x => x.usuario))}
+      ${tabela('Por tipo', conta(x => x.tipo), k => DIAG_TIPOS[k] || k)}
+      ${tabela('Arquivos / páginas mais lentos', conta(x => x.nome || '—'))}
+    </div>
+    <div class="card" style="margin-bottom:14px"><div class="card-header"><h3 style="font-size:14px">Por hora do dia</h3></div><div class="card-body">
+      <div style="display:flex;align-items:flex-end;gap:3px;height:90px">${porHora.map((n, h) => `<div title="${h}h: ${n}" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%"><div style="width:100%;background:${n ? '#3b82f6' : '#e2e8f0'};height:${Math.max(2, Math.round(n / maxH * 80))}px;border-radius:3px 3px 0 0"></div><div style="font-size:9.5px;color:var(--text-muted)">${h}</div></div>`).join('')}</div>
+    </div></div>
+    <div class="card"><div class="card-header"><h3 style="font-size:14px">Últimas ocorrências</h3></div><div class="card-body" style="padding:0;max-height:460px;overflow-y:auto">
+      <table class="table" style="width:100%;font-size:12.5px"><thead><tr><th>Quando</th><th>Usuário</th><th>Tipo</th><th>Arquivo / página</th><th>Tempo</th><th>Resultado</th></tr></thead>
+      <tbody id="diag-lista">${lista.slice(0, 200).map(x => `<tr>
+        <td style="white-space:nowrap">${new Date(x.em).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })}</td>
+        <td>${esc(x.usuario)}</td><td>${esc(DIAG_TIPOS[x.tipo] || x.tipo || '')}</td>
+        <td>${esc(x.nome || '')}${x.kb ? ` <span style="color:var(--text-muted)">(${x.kb} KB)</span>` : ''}${x.pagina && x.tipo !== 'pagina' ? ` <span style="color:var(--text-muted)">· em ${esc(x.pagina)}</span>` : ''}</td>
+        <td style="white-space:nowrap">${(Math.round((x.ms || 0) / 100) / 10).toLocaleString('pt-BR')} s</td>
+        <td>${x.ok ? '<span class="badge badge-orange">lento</span>' : `<span class="badge badge-red">${esc(x.erro || 'falhou')}</span>`}${x.online === false ? ' <span class="badge badge-gray">sem internet</span>' : ''}</td></tr>`).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:20px">Nenhuma lentidão registrada no período.</td></tr>'}</tbody></table>
+    </div></div>`;
 }
 
 async function _conferirVersaoNova() {
@@ -24266,6 +24448,7 @@ function iniciarAtualizacaoAutomatica() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') _conferirMudancasDados(); });
   _conferirMudancasDados();
   setInterval(_conferirMudancasDados, ATUALIZACAO_INTERVALO_MS);
+  setInterval(() => { enviarDiagnosticoLentidao().catch(() => {}); }, 10 * 60 * 1000);   // V6.29
   setInterval(_conferirVersaoNova, VERSAO_INTERVALO_MS);
 }
 

@@ -10,9 +10,23 @@ class GraphService {
     // bem-sucedida desta sessão. Usado como trava de segurança contra gravações
     // que apagariam quase tudo (ex.: uma leitura que falhou e voltou vazia).
     this._contagens = {};
+    // V6.29: leituras do mesmo arquivo feitas ao mesmo tempo compartilham um único download
+    this._leiturasEmAndamento = {};
+    this._tokenPendente = null;
   }
 
-  async getToken() {
+  // V6.29: pedidos de token ao mesmo tempo esperam o mesmo pedido (e nunca abrem 2 janelas de login)
+  getToken() {
+    if (!this._tokenPendente) {
+      const ini = Date.now();
+      this._tokenPendente = this._obterToken()
+        .then(t => { const ms = Date.now() - ini; if (ms > 4000) this._diag({ tipo: 'token', nome: 'login Microsoft', ms, ok: true }); return t; })
+        .finally(() => { this._tokenPendente = null; });
+    }
+    return this._tokenPendente;
+  }
+
+  async _obterToken() {
     const accounts = this.msal.getAllAccounts();
     if (!accounts.length) throw new Error('Usuário não autenticado.');
     try {
@@ -33,6 +47,28 @@ class GraphService {
 
   // Aguarda N milissegundos
   _sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+  // V6.29: registra leituras/gravações lentas ou com falha (diagnóstico de lentidão)
+  _diag(ev) { try { if (typeof window !== 'undefined' && typeof window.registrarLentidao === 'function') window.registrarLentidao(ev); } catch (e) {} }
+
+  // V6.29: faz o pedido e baixa a resposta inteira com PRAZO. Sem prazo, uma conexão "travada"
+  // deixava a tela de carregando aberta por minutos. Estourou o prazo -> erro TimeoutError (tenta de novo).
+  async _fetchComPrazo(url, opcoes, prazoMs) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), prazoMs);
+    try {
+      const res = await fetch(url, { ...opcoes, signal: ctrl.signal });
+      const texto = await res.text();
+      return { ok: res.ok, status: res.status, texto, retryAfter: Number(res.headers.get('Retry-After')) || 0 };
+    } catch (e) {
+      if (e && e.name === 'AbortError') { const t = new Error(`tempo esgotado (${Math.round(prazoMs / 1000)} s)`); t.name = 'TimeoutError'; throw t; }
+      throw e;
+    } finally { clearTimeout(timer); }
+  }
+  // Quanto esperar antes de tentar de novo quando o OneDrive pede calma (429) ou está instável (5xx)
+  _esperaRetry(r, tentativa) { return Math.min(10000, r && r.retryAfter ? r.retryAfter * 1000 : 1500 * tentativa); }
+  // Arquivos sendo baixados agora (mostrado na tela de carregando quando demora)
+  arquivosEmLeitura() { return Object.keys(this._leiturasEmAndamento); }
 
   // Memoriza quantos registros a coleção tem agora (apenas para listas/arrays).
   _registrarContagem(nome, dados) {
@@ -59,12 +95,35 @@ class GraphService {
     }
   }
 
-  // Lê um arquivo JSON do OneDrive (3 tentativas com backoff)
-  async _readFile(nome, tentativa = 1) {
+  // Lê um arquivo JSON do OneDrive (com prazo e novas tentativas).
+  // V6.29: se o mesmo arquivo já está sendo baixado, espera esse download em vez de baixar de novo;
+  // cada chamada recebe a sua própria cópia dos dados (ninguém mexe na lista do outro).
+  async _readFile(nome) {
+    let pend = this._leiturasEmAndamento[nome];
+    if (!pend) {
+      pend = this._lerTexto(nome).finally(() => { if (this._leiturasEmAndamento[nome] === pend) delete this._leiturasEmAndamento[nome]; });
+      this._leiturasEmAndamento[nome] = pend;
+    }
+    const r = await pend;
+    if (r.vazio) return [];
+    let dados;
+    try {
+      dados = JSON.parse(r.texto);
+    } catch (eParse) {
+      // Conteúdo corrompido/incompleto: NÃO devolver [] (isso poderia fazer a
+      // gravação seguinte apagar o arquivo). Tratar como falha de leitura.
+      throw new Error(`Arquivo de dados "${nome}" veio corrompido/incompleto na leitura. Recarregue a página (Ctrl+F5).`);
+    }
+    this._registrarContagem(nome, dados);
+    return dados;
+  }
+
+  async _lerTexto(nome, tentativa = 1, inicio = Date.now()) {
     try {
       const token = await this.getToken();
       const url = `${this._driveBase()}/${CONFIG.dataFolderPath}/${nome}.json:/content`;
-      const res = await fetch(url, { headers: { 'Authorization': `Bearer ${token}` }, cache: 'no-store' }); // sempre a versão mais nova (outros operadores)
+      // sempre a versão mais nova (outros operadores)
+      const res = await this._fetchComPrazo(url, { headers: { 'Authorization': `Bearer ${token}` }, cache: 'no-store' }, GraphService.PRAZO_LEITURA_MS);
       if (res.status === 404) {
         // Se já conhecíamos este arquivo com registros nesta sessão, um 404 agora
         // é falha transitória (não "arquivo novo"): não devolver [] para não
@@ -72,28 +131,29 @@ class GraphService {
         if (this._contagens[nome] > 0) {
           throw new Error(`Falha ao ler "${nome}" (HTTP 404 inesperado). Recarregue a página (Ctrl+F5).`);
         }
-        return [];
+        return { vazio: true };
       }
       if (res.status === 401 && tentativa < 3) {
         await this._sleep(500 * tentativa);
-        return this._readFile(nome, tentativa + 1);
+        return this._lerTexto(nome, tentativa + 1, inicio);
+      }
+      if ((res.status === 429 || res.status >= 500) && tentativa < 4) {
+        this._diag({ tipo: 'leitura', nome, ms: Date.now() - inicio, ok: false, erro: 'HTTP ' + res.status + ' (tentando de novo)', tentativa });
+        await this._sleep(this._esperaRetry(res, tentativa));
+        return this._lerTexto(nome, tentativa + 1, inicio);
       }
       if (!res.ok) throw new Error(`Erro ao ler ${nome}: HTTP ${res.status}`);
-      let dados;
-      try {
-        dados = await res.json();
-      } catch (eParse) {
-        // Conteúdo corrompido/incompleto: NÃO devolver [] (isso poderia fazer a
-        // gravação seguinte apagar o arquivo). Tratar como falha de leitura.
-        throw new Error(`Arquivo de dados "${nome}" veio corrompido/incompleto na leitura. Recarregue a página (Ctrl+F5).`);
-      }
-      this._registrarContagem(nome, dados);
-      return dados;
+      const ms = Date.now() - inicio;
+      if (ms > GraphService.LENTO_MS || tentativa > 1) this._diag({ tipo: 'leitura', nome, ms, ok: true, tentativa, kb: Math.round(res.texto.length / 1024) });
+      return { texto: res.texto };
     } catch (e) {
-      if (e.name === 'TypeError' && tentativa < 3) {
+      if ((e.name === 'TypeError' || e.name === 'TimeoutError') && tentativa < 3) {
+        this._diag({ tipo: 'leitura', nome, ms: Date.now() - inicio, ok: false, erro: e.message + ' (tentando de novo)', tentativa });
         await this._sleep(1000 * tentativa);
-        return this._readFile(nome, tentativa + 1);
+        return this._lerTexto(nome, tentativa + 1, inicio);
       }
+      this._diag({ tipo: 'leitura', nome, ms: Date.now() - inicio, ok: false, erro: e.message, tentativa });
+      if (e.name === 'TimeoutError') throw new Error(`O OneDrive não respondeu a tempo ao ler "${nome}" (${tentativa} tentativas). Verifique a internet e tente de novo.`);
       throw e;
     }
   }
@@ -104,28 +164,44 @@ class GraphService {
     if (tentativa === 1) this._checarReducaoPerigosa(nome, dados, opcoes.forcar);
     // Anota a gravação feita por este operador (a atualização automática não precisa recarregar por ela)
     (window._gravacoesLocais = window._gravacoesLocais || {})[nome] = Date.now();
+    // Uma leitura deste arquivo que começou ANTES da gravação não pode ser reaproveitada depois dela
+    delete this._leiturasEmAndamento[nome];
+    const inicio = opcoes._inicio || Date.now();
     try {
       const token = await this.getToken();
       const url = `${this._driveBase()}/${CONFIG.dataFolderPath}/${nome}.json:/content`;
-      const res = await fetch(url, {
+      // Gravar o arquivo inteiro de novo é seguro de repetir (o resultado é o mesmo)
+      const res = await this._fetchComPrazo(url, {
         method: 'PUT',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(dados)
-      });
+      }, GraphService.PRAZO_GRAVACAO_MS);
       if (!res.ok) {
         if (res.status === 401 && tentativa < 3) {
           await this._sleep(500 * tentativa);
-          return this._writeFile(nome, dados, tentativa + 1, opcoes);
+          return this._writeFile(nome, dados, tentativa + 1, { ...opcoes, _inicio: inicio });
         }
-        const err = await res.json().catch(() => ({}));
+        if ((res.status === 429 || res.status === 423 || res.status >= 500) && tentativa < 4) {
+          this._diag({ tipo: 'gravacao', nome, ms: Date.now() - inicio, ok: false, erro: 'HTTP ' + res.status + ' (tentando de novo)', tentativa });
+          await this._sleep(this._esperaRetry(res, tentativa));
+          return this._writeFile(nome, dados, tentativa + 1, { ...opcoes, _inicio: inicio });
+        }
+        let err = {}; try { err = JSON.parse(res.texto); } catch (e) {}
         throw new Error(err?.error?.message || `Erro ao salvar ${nome}`);
       }
       // Gravou com sucesso: atualiza a contagem conhecida desta coleção.
       this._registrarContagem(nome, dados);
+      const ms = Date.now() - inicio;
+      if (ms > GraphService.LENTO_MS || tentativa > 1) this._diag({ tipo: 'gravacao', nome, ms, ok: true, tentativa });
     } catch (e) {
-      if (e.name === 'TypeError' && tentativa < 3) {
+      if ((e.name === 'TypeError' || e.name === 'TimeoutError') && tentativa < 3) {
+        this._diag({ tipo: 'gravacao', nome, ms: Date.now() - inicio, ok: false, erro: e.message + ' (tentando de novo)', tentativa });
         await this._sleep(1000 * tentativa);
-        return this._writeFile(nome, dados, tentativa + 1, opcoes);
+        return this._writeFile(nome, dados, tentativa + 1, { ...opcoes, _inicio: inicio });
+      }
+      if (e.name === 'TimeoutError') {
+        this._diag({ tipo: 'gravacao', nome, ms: Date.now() - inicio, ok: false, erro: e.message, tentativa });
+        throw new Error(`O OneDrive não respondeu a tempo ao salvar "${nome}". Confira se a alteração foi gravada antes de repetir.`);
       }
       throw e;
     }
@@ -194,3 +270,8 @@ class GraphService {
     return true;
   }
 }
+
+// V6.29: prazos (ms). Leitura: 25 s por tentativa (3 tentativas). Gravação: 45 s por tentativa.
+GraphService.PRAZO_LEITURA_MS = 25000;
+GraphService.PRAZO_GRAVACAO_MS = 45000;
+GraphService.LENTO_MS = 4000;   // acima disso entra no diagnóstico de lentidão
