@@ -23,7 +23,7 @@ const App = {
     if (this._cache[tipo] && Date.now() - (this._cacheEm[tipo] || 0) <= 300000) return this._cache[tipo];
     if (!this._cachePend[tipo]) {
       const ger = this._cacheGer[tipo] || 0;
-      const p = this.graph.getItems(CONFIG.listas[tipo]).then(l => {
+      const p = (typeof this.graph.lerRecente === 'function' ? this.graph.lerRecente(CONFIG.listas[tipo], 120000) : this.graph.getItems(CONFIG.listas[tipo])).then(l => {
         if ((this._cacheGer[tipo] || 0) === ger) { this._cache[tipo] = l; this._cacheEm[tipo] = Date.now(); }
         return l;
       }).finally(() => { if (this._cachePend[tipo] === p) delete this._cachePend[tipo]; });
@@ -211,6 +211,7 @@ const PARCELAS_OPTS  = [2,3,4,5,6,7,8,9,10,11,12];
 
 // Retorna: 'aberto' | 'pago' | 'pago_parcial' | 'devedor'
 function statusPagamentoOrcamento(orc) {
+  if (orc && orc.total != null && orc.total !== '' && Number(orc.total) === 0) return 'pago';   // V6.30: sem valor = quitado
   const pg = orc && orc.pagamento;
   if (!pg || !pg.modalidade) return 'aberto';
   if (pg.modalidade === 'avista') return 'pago';
@@ -283,11 +284,27 @@ function badgePagamentoProcesso(status) {
   }
 }
 
+// V6.30: leitura para telas que só MOSTRAM dados (usa a última versão conhecida; a atualização
+// automática descarta a cópia quando o arquivo muda). Nunca usar antes de gravar.
+function _lerParaMostrar(nome) {
+  const g = App.graph;
+  return (g && typeof g.lerRecente === 'function' ? g.lerRecente(nome) : g._readFile(nome)).catch(() => []);
+}
+// Item de clientes/processos/armas... a partir da memória (para MOSTRAR); se não estiver lá, lê do OneDrive.
+async function _itemParaMostrar(tipo, id) {
+  try {
+    const lista = await App._doCache(tipo);
+    const x = (lista || []).find(i => String(i.id) === String(id));
+    if (x) return JSON.parse(JSON.stringify(x));
+  } catch (e) {}
+  return App.graph.getItem(CONFIG.listas[tipo], id);
+}
+
 // Cache dos orçamentos/demandas para resolver o status de pagamento de um processo
 async function _carregarOrcamentosDemandas() {
   const [orcRaw, demRaw] = await Promise.all([
-    App.graph._readFile('orcamentos').catch(() => []),
-    App.graph._readFile('demandas').catch(() => []),
+    _lerParaMostrar('orcamentos'),
+    _lerParaMostrar('demandas'),
   ]);
   return {
     orcamentos: Array.isArray(orcRaw) ? orcRaw : [],
@@ -581,7 +598,7 @@ async function atualizarBadgesSidebar() {
     const user = getCurrentUserName();
     const [processos, demandasRaw] = await Promise.all([
       App.getProcessos().catch(() => []),
-      App.graph._readFile('demandas').catch(() => []),
+      _lerParaMostrar('demandas'),
     ]);
     const demandas = Array.isArray(demandasRaw) ? demandasRaw : [];
     const minhasDemandas  = demandas.filter(d => d.operador === user && d.status === 'Aberta').length;
@@ -1941,20 +1958,38 @@ function _lerTitularDeclaracao() {
 
 // ---- V6.16: dados das declarações de residência guardados por cliente ----
 // Arquivo declaracoes_residencia.json: { [clienteId]: { end1: {nome,cpf}, end2: {...}, cinco: {...} } }
+// V6.30: além do OneDrive, guarda uma cópia neste computador (aparece na hora, mesmo se o OneDrive demorar
+// ou falhar); vale a mais recente das duas.
+const DECL_LOCAL = 'cac_decl_residencia';
+function _declLocal() { try { return JSON.parse(localStorage.getItem(DECL_LOCAL) || '{}') || {}; } catch (e) { return {}; } }
+function _declMaisNova(a, b) {
+  const r = { ...(a || {}) };
+  Object.entries(b || {}).forEach(([k, v]) => { if (v && (!r[k] || String(v.em || '') > String(r[k].em || ''))) r[k] = v; });
+  return Object.keys(r).length ? r : null;
+}
 async function _declSalvasLer(clienteId) {
+  const loc = _declLocal()[String(clienteId)] || null;
   try {
     const r = await App.graph._readFile('declaracoes_residencia');
-    return (r && !Array.isArray(r) && typeof r === 'object' && r[String(clienteId)]) || null;
-  } catch (e) { return null; }
+    const rem = (r && !Array.isArray(r) && typeof r === 'object' && r[String(clienteId)]) || null;
+    return _declMaisNova(rem, loc);
+  } catch (e) { return loc; }
 }
 async function _declSalvasGravar(clienteId, chave, dados) {
+  const k = String(clienteId);
+  const reg = { ...dados, em: new Date().toISOString(), por: getCurrentUserName() };
+  try { const l = _declLocal(); l[k] = { ...(l[k] || {}), [chave]: reg }; localStorage.setItem(DECL_LOCAL, JSON.stringify(l)); } catch (e) {}
   try {
     let r = await App.graph._readFile('declaracoes_residencia').catch(() => ({}));
     if (!r || Array.isArray(r) || typeof r !== 'object') r = {};
-    const k = String(clienteId);
-    r[k] = { ...(r[k] || {}), [chave]: { ...dados, em: new Date().toISOString(), por: getCurrentUserName() } };
+    r[k] = { ...(r[k] || {}), [chave]: reg };
     await App.graph._writeFile('declaracoes_residencia', r);
-  } catch (e) { console.warn('Não foi possível guardar os dados da declaração:', e); }
+    return true;
+  } catch (e) {
+    console.warn('Não foi possível guardar os dados da declaração:', e);
+    toast('Os endereços e anos ficaram guardados só neste computador (o OneDrive não respondeu).', 'warning');
+    return false;
+  }
 }
 function _declInfoSalva(sv) {
   if (!sv || !sv.em) return '';
@@ -2469,7 +2504,7 @@ async function salvarCliente(e, id) {
 async function renderClientePerfil(id, tab = 'dados') {
   document.getElementById('page-title').textContent = 'Perfil do Cliente';
   const [cliente, todasArmas, todosDocumentos, todosProcessos] = await Promise.all([
-    App.graph.getItem(CONFIG.listas.clientes, id),
+    _itemParaMostrar('clientes', id),
     App.getArmas(), App.getDocumentos(), App.getProcessos()
   ]);
   const armas      = todasArmas.filter(a => String(a.ClienteId) === String(id));
@@ -2480,7 +2515,7 @@ async function renderClientePerfil(id, tab = 'dados') {
 
   const isCacador = (cliente.Categoria || '').includes('Caçador');
   let numOrcamentos = 0;
-  try { const _orcAll = await App.graph._readFile('orcamentos').catch(() => []); numOrcamentos = (Array.isArray(_orcAll) ? _orcAll : []).filter(o => String(o.clienteId) === String(id)).length; } catch (e) {}
+  try { const _orcAll = await _lerParaMostrar('orcamentos'); numOrcamentos = (Array.isArray(_orcAll) ? _orcAll : []).filter(o => String(o.clienteId) === String(id)).length; } catch (e) {}
   const tabs = [
     { key:'dados',      label:'Dados Pessoais',               icon:'bi-person-vcard' },
     { key:'armas',      label:`Armas (${armas.length})`,       icon:'bi-shield-fill' },
@@ -6982,16 +7017,30 @@ function abrirDeclResidencia5(c) {
     </div>
   </div>`;
   document.body.appendChild(modal);
-  _decl5Preencher(c);   // V6.16: traz os dados da última declaração
+  const svLoc = (_declLocal()[String(c.id)] || {}).cinco || null;
+  if (svLoc) _decl5Aplicar(svLoc, null);   // V6.30: na hora, com a cópia deste computador
+  _decl5Preencher(c, svLoc);               // V6.16: dados da última declaração (OneDrive)
 }
-async function _decl5Preencher(c) {
+async function _decl5Preencher(c, svLoc) {
   const salvas = await _declSalvasLer(c.id);
   const sv = salvas && salvas.cinco;
   if (!sv || !document.getElementById('modal-decl5')) return;
-  const set = (id, v) => { const el = document.getElementById(id); if (el && !el.value && v) el.value = v; };
-  set('decl5-ini1', sv.ini1); set('decl5-fim1', sv.fim1); set('decl5-ini2', sv.ini2); set('decl5-fim2', sv.fim2);
+  if (svLoc && String(sv.em || '') <= String(svLoc.em || '')) return;   // a cópia deste computador já é a mais nova
+  _decl5Aplicar(sv, svLoc);
+}
+// Preenche a janela com os dados guardados. "anterior" = o que já foi preenchido antes (cópia local):
+// esses campos podem ser trocados pela versão mais nova; o que a pessoa digitou não é apagado.
+function _decl5Aplicar(sv, anterior) {
+  if (!sv || !document.getElementById('modal-decl5')) return;
+  const set = (id, k) => {
+    const el = document.getElementById(id); const v = sv[k];
+    if (!el || !v) return;
+    if (!el.value || (anterior && el.value === String(anterior[k] || ''))) el.value = v;
+  };
+  set('decl5-ini1', 'ini1'); set('decl5-fim1', 'fim1'); set('decl5-ini2', 'ini2'); set('decl5-fim2', 'fim2');
   if (sv.endPar) { const r = document.querySelector(`input[name="decl5-end-par"][value="${sv.endPar}"]`); if (r) r.checked = true; }
   const cont = document.getElementById('decl5-adicionais');
+  if (cont && anterior && cont.children.length === (anterior.adicionais || []).length) cont.innerHTML = '';
   if (cont && !cont.children.length) (sv.adicionais || []).slice(0, 5).forEach(a => {
     _decl5AddLinha();
     const row = cont.lastElementChild; if (!row) return;
@@ -6999,8 +7048,9 @@ async function _decl5Preencher(c) {
     row.querySelector('.decl5-add-ini').value = a.i || '';
     row.querySelector('.decl5-add-fim').value = a.f || '';
   });
+  document.getElementById('decl5-info-salva')?.remove();
   const p = document.querySelector('#modal-decl5 p');
-  if (p) p.insertAdjacentHTML('afterend', _declInfoSalva(sv));
+  if (p) p.insertAdjacentHTML('afterend', `<div id="decl5-info-salva">${_declInfoSalva(sv)}</div>`);
 }
 
 function _decl5AddLinha() {
@@ -7064,9 +7114,11 @@ async function _gerarDeclResidencia5(clienteId) {
       ${listaHtml}
       <p style="text-align:center;margin-top:48px">${esc(cidadeUFpar)}, ${dataPorExtenso(hoje)}</p>
       <div class="assinatura" style="margin-top:70px"><div class="assinatura-linha"></div><strong>${esc(d.nome)}</strong></div>`;
+    // V6.30: guarda ANTES de imprimir (cópia local na hora + OneDrive), para não se perder
+    const gravando = _declSalvasGravar(c.id, 'cinco', { ini1: per1.i, fim1: per1.f, ini2: per2 ? per2.i : '', fim2: per2 ? per2.f : '', endPar: sfxPar, adicionais });
     imprimirDocumento(html, 'Declaração de Residência 5 anos');
     document.getElementById('modal-decl5')?.remove();
-    _declSalvasGravar(c.id, 'cinco', { ini1: per1.i, fim1: per1.f, ini2: per2 ? per2.i : '', fim2: per2 ? per2.f : '', endPar: sfxPar, adicionais });   // V6.16
+    await gravando;
   } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
 
@@ -7652,15 +7704,18 @@ function _avisoNaoTitularProcessoHtml(cliente, checklist) {
 
 async function renderProcessoDetalhe(id) {
   document.getElementById('page-title').textContent = 'Detalhe do Processo';
-  const processo = await App.graph.getItem(CONFIG.listas.processos, id);
+  const processo = await _itemParaMostrar('processos', id);
   const checklist = JSON.parse(processo.ChecklistJSON || '[]');
 
   let _clienteDetalhe = {};
   let _clubeDetalhe = null;
+  // V6.30: cliente, orçamentos e demandas são buscados ao mesmo tempo (antes era um depois do outro)
+  const _odPromessa = processo.demandaId ? _carregarOrcamentosDemandas() : null;
+  if (_odPromessa) _odPromessa.catch(() => {});
   try {
-    _clienteDetalhe = await App.graph.getItem(CONFIG.listas.clientes, processo.ClienteId);
+    _clienteDetalhe = await _itemParaMostrar('clientes', processo.ClienteId);
     if (_clienteDetalhe.ClubeId) {
-      try { _clubeDetalhe = await App.graph.getItem(CONFIG.listas.clubes, _clienteDetalhe.ClubeId); } catch(e) {}
+      try { _clubeDetalhe = await _itemParaMostrar('clubes', _clienteDetalhe.ClubeId); } catch(e) {}
     }
   } catch(e) {}
   const dadosEspRaw = JSON.parse(processo.DadosEspecificosJSON || '{}');
@@ -7679,7 +7734,7 @@ async function renderProcessoDetalhe(id) {
   let _orcVinculado = null, _demandaVinculada = null;
   if (processo.demandaId) {
     try {
-      const { orcamentos, demandas } = await _carregarOrcamentosDemandas();
+      const { orcamentos, demandas } = await _odPromessa;
       _demandaVinculada = demandas.find(d => String(d.id) === String(processo.demandaId)) || null;
       _orcVinculado = orcamentoDoProcesso(processo, orcamentos, demandas);
     } catch(e) {}
@@ -7906,7 +7961,7 @@ async function renderProcessoDetalhe(id) {
           </div>
         </div>` : ''}
 
-        <div id="dados-pagamento-wrapper">${usaModeloOrcamento ? renderPagamentoViaOrcamento(_orcVinculado) : renderDadosPagamento(processo)}</div>
+        <div id="dados-pagamento-wrapper">${processoSemValor(processo) ? renderPagamentoSemValor() : usaModeloOrcamento ? renderPagamentoViaOrcamento(_orcVinculado) : renderDadosPagamento(processo)}</div>
 
       </div>
 
@@ -11238,7 +11293,7 @@ async function renderPagamentosExtras() {
         let badgePagHtml = '';
         if (p.demandaId) {
           const orcP = orcamentoDoProcesso(p, _orcExtras, _demExtras);
-          const st = statusPagamentoOrcamento(orcP);
+          const st = processoSemValor(p) ? 'pago' : statusPagamentoOrcamento(orcP);
           const bp = badgePagamentoProcesso(st);
           badgePagHtml = `<div style="margin-top:4px"><span class="badge ${bp.cls}" style="font-size:10px">${bp.txt}</span></div>`;
         } else if (getItensPendentesProcesso(p).length > 0) {
@@ -11830,10 +11885,8 @@ async function togglePrazoProcesso(id, contabilizar, tipo) {
 // ============================================================
 async function renderValoresProcessos() {
   document.getElementById('page-title').textContent = 'Valores dos Processos';
-  if (!isAdminUser()) {
-    document.getElementById('page-content').innerHTML = `<div class="empty-state"><i class="bi bi-lock" style="font-size:48px"></i><p>Acesso restrito.</p></div>`;
-    return;
-  }
+  // V6.30: todos os usuários consultam; só os administradores alteram valores e taxas
+  const podeAlterar = isAdminUser();
 
   showLoading();
   let valoresPadrao = {};
@@ -11852,15 +11905,20 @@ async function renderValoresProcessos() {
     <div class="card">
       <div class="card-header">
         <h3><i class="bi bi-currency-dollar me-2"></i>Valores Padrão por Tipo de Processo</h3>
-        <button class="btn btn-primary" onclick="salvarValoresProcessos()"><i class="bi bi-floppy me-1"></i>Salvar Alterações</button>
+        ${podeAlterar ? `<button class="btn btn-primary" onclick="salvarValoresProcessos()"><i class="bi bi-floppy me-1"></i>Salvar Alterações</button>` : `<span id="valores-somente-leitura" style="font-size:12px;color:var(--text-muted)"><i class="bi bi-eye me-1"></i>Somente consulta</span>`}
       </div>
       <div class="table-wrapper">
         <table>
-          <thead><tr><th>Tipo de Processo</th><th>Valor Atual</th><th>Novo Valor</th><th>Valor das Taxas</th></tr></thead>
+          <thead><tr><th>Tipo de Processo</th>${podeAlterar ? '<th>Valor Atual</th><th>Novo Valor</th><th>Valor das Taxas</th>' : '<th>Valor</th><th>Taxas</th>'}</tr></thead>
           <tbody>
             ${tiposValoresLista().map(tipo => {
               const atual = valoresPadrao[tipo] != null ? valoresPadrao[tipo] : VALORES_PROCESSO[tipo];
               const taxaAtual = taxasPadrao[tipo] != null ? taxasPadrao[tipo] : TAXAS_PROCESSO[tipo];
+              if (!podeAlterar) return `<tr>
+                <td style="font-weight:600">${esc(tipo)}</td>
+                <td>${atual != null ? `<span style="font-weight:600">${fmtMoeda(atual)}</span>` : '<span style="color:var(--text-muted)">—</span>'}</td>
+                <td>${fmtMoeda(taxaAtual)}</td>
+              </tr>`;
               return `<tr>
                 <td style="font-weight:600">${esc(tipo)}</td>
                 <td>${atual != null ? `<span style="font-weight:600">${fmtMoeda(atual)}</span>` : '<span style="color:var(--text-muted)">—</span>'}</td>
@@ -11880,6 +11938,7 @@ async function renderValoresProcessos() {
 }
 
 async function salvarValoresProcessos() {
+  if (!isAdminUser()) { toast('Somente administradores podem alterar valores e taxas.', 'warning'); return; }
   const inputs = document.querySelectorAll('.val-proc-input');
   const taxaInputs = document.querySelectorAll('.val-taxa-input');
   let alteracoes = 0;
@@ -13155,6 +13214,7 @@ async function waIdToken(forcar = false) {
 const WA_PRAZO_PADRAO_MS = 30000;
 function _waPrazo(path, opts) {
   if (opts && opts.prazoMs) return opts.prazoMs;
+  if (/^\/(avatar|operadores\/ping)/.test(path)) return 10000;   // V6.30: foto/presença não seguram nada
   if (/^\/(send-media|forward|docs-portal|relatorios|recuperar|habitualidades|agenda\/gestao\/(agendar|enviar-vagas))/.test(path)) return 120000;
   if (opts && typeof opts.body === 'string' && opts.body.length > 200000) return 180000;
   return WA_PRAZO_PADRAO_MS;
@@ -16113,7 +16173,7 @@ async function gerarNotificacoesAutomaticas() {
 async function atualizarBadgeNotificacoes() {
   try {
     const user = getCurrentUserName();
-    const lista = await App.graph._readFile('notificacoes').catch(() => []);
+    const lista = await _lerParaMostrar('notificacoes');
     const minhas = (Array.isArray(lista) ? lista : []).filter(n => n.usuario === user);
     window._minhasNotificacoes = minhas;
     const naoLidas = minhas.filter(n => !n.lida).length;
@@ -16629,6 +16689,16 @@ function _atualizarDataPagDetalhe() {
 
 // Card de pagamento para processos do modelo novo (vinculados a um orçamento):
 // mostra o número do orçamento e a situação de pagamento (Pago / Parcial / Devedor).
+// V6.30: processo sem valor (R$ 0,00) não precisa de pagamento: conta como quitado.
+function processoSemValor(p) { return !!p && !(Number(p.ValorProcesso) > 0); }
+function renderPagamentoSemValor() {
+  return `<div class="card" style="margin-top:20px" id="card-pagamento-sem-valor">
+    <div class="card-header"><h3><i class="bi bi-cash-coin me-2"></i>Pagamento</h3></div>
+    <div class="card-body" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <span class="badge badge-green">Quitado</span>
+      <span style="font-size:13px;color:var(--text-muted)">Processo sem valor (R$ 0,00) — não precisa registrar pagamento.</span>
+    </div></div>`;
+}
 function renderPagamentoViaOrcamento(orc) {
   if (!orc) {
     return `<div class="card" style="margin-top:20px">
@@ -21013,6 +21083,19 @@ function inicioStatusAtualISO(p) {
   } catch (e) {}
   return p.DataAbertura ? normISO(p.DataAbertura) : '';
 }
+// V6.30: data em que o OPERADOR abriu o processo. Processo criado já em andamento = Data de Abertura;
+// processo que nasceu "Parado"/"Processo Futuro" (demanda, automático) = dia em que saiu desse status.
+function inicioOperadorISO(p) {
+  try {
+    const hist = (JSON.parse(p.HistoricoStatus || '[]') || []).filter(h => h && !h.revisao && h.status);
+    if (hist.length && ['Parado', 'Processo Futuro'].includes(hist[0].status)) {
+      const saiu = hist.find(h => !['Parado', 'Processo Futuro'].includes(h.status));
+      const iso = saiu ? _histDataISO(saiu) : '';
+      if (iso) return iso;
+    }
+  } catch (e) {}
+  return p.DataAbertura ? normISO(p.DataAbertura) : '';
+}
 function diasNoStatus(p) { const iso = inicioStatusAtualISO(p); const d = iso ? daysBetween(iso) : null; return d === null ? 0 : Math.max(0, -d); }
 function processoEntraCobranca(p, cfg) {
   return (cfg || painelConfig()).statusCobranca.includes(p.Status) && (p.Status === STATUS_EMAIL_PROT || !processoTemProtocolo(p));
@@ -21243,14 +21326,57 @@ function corpoCardCobrancaHtml(card, opts) {
       ? (() => {
           const porProc = new Map();
           c.itens.forEach(x => { const k = String(x.p.id); if (!porProc.has(k)) porProc.set(k, { p: x.p, nomes: [] }); porProc.get(k).nomes.push(x.nome); });
-          return [...porProc.values()].map(g => `<div style="font-size:12px;color:#374151;margin-top:2px"><i class="bi ${card.tipo === 'assinar' ? 'bi-pen' : 'bi-file-earmark-text'} me-1" style="color:var(--text-muted)"></i><strong>${g.nomes.map(esc).join(', ')}</strong> <span style="color:var(--text-muted)">(${_linkProc(g.p)})</span></div>`).join('');
+          return [...porProc.values()].map(g => `<div style="font-size:12px;color:#374151;margin-top:2px"><i class="bi ${card.tipo === 'assinar' ? 'bi-pen' : 'bi-file-earmark-text'} me-1" style="color:var(--text-muted)"></i><strong>${g.nomes.map(n => esc(n) + (opts.marcar ? _btnMarcarItem(g.p, n) : '')).join(', ')}</strong> <span style="color:var(--text-muted)">(${_linkProc(g.p)})</span></div>`).join('');
         })()
-      : `<div style="font-size:12px;color:var(--text-muted);margin-top:2px">${c.processos.map(p => _linkProc(p)).join(' · ')}</div>`;
+      : `<div style="font-size:12px;color:var(--text-muted);margin-top:2px">${c.processos.map(p => _linkProc(p) + (opts.marcar ? _btnMarcarItem(p, _nomeItemDoCard(p, card.chave) || card.titulo) : '')).join(' · ')}</div>`;
     return `<div class="painel-cli-linha" style="display:flex;gap:10px;align-items:flex-start;padding:7px 14px;border-bottom:1px solid var(--border)${ehMax ? ';background:#fffbeb' : ''}">
       ${opts.checkbox ? `<label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--text-muted);white-space:nowrap;cursor:pointer;margin-top:2px" title="Marque quando já tiver pedido (vale só hoje)"><input type="checkbox" class="chk-solicitado" data-chave="${esc(chk)}" ${marcados[chk] ? 'checked' : ''} onchange="marcarSolicitado(this.dataset.chave,this.checked)" /> Já solicitado</label>` : ''}
       <div style="min-width:0;flex:1">${_linkCli(c.clienteId, c.nome)}${extraClienteCardHtml(card, c.clienteId)}${ehMax ? ' ' + badgePrioridadeMaximaHtml((porCli ? c.itens.map(x => x.p) : c.processos).find(ehPrioridadeMaxima)) : ''}${detalhe}</div>
     </div>`;
   }).join('');
+}
+// V6.30: botão "certo" ao lado de cada documento (Painel Gerencial): marca o item no checklist do processo
+function _btnMarcarItem(p, nome) {
+  return ` <i class="bi bi-check-circle btn-marcar-item" role="button" title="Marcar como concluído no checklist" style="color:#16a34a;cursor:pointer;font-size:13px" data-pid="${esc(String(p.id))}" data-item="${esc(_chkChave(nome))}" data-nome="${esc(nome)}" onclick="marcarItemChecklistPainel(this.dataset.pid,this.dataset.item,this.dataset.nome)"></i>`;
+}
+function _nomeItemDoCard(p, chave) { const i = itensPendentesChecklist(p).find(x => _chkChave(x.nome) === chave); return i ? i.nome : ''; }
+async function marcarItemChecklistPainel(processoId, chaveItem, nomeItem) {
+  let p0 = null;
+  try { p0 = (await App.getProcessos()).find(x => String(x.id) === String(processoId)) || null; } catch (e) {}
+  const ok = await confirmarModal({ titulo: 'Marcar item do checklist',
+    mensagem: `Deseja marcar "${nomeItem}" como concluído no checklist de ${p0 ? (p0.TipoProcesso || 'processo') + ' — ' + (p0.ClienteNome || '') : 'este processo'}?`,
+    okLabel: 'Marcar como concluído', okCor: '#16a34a', icone: 'bi-check-circle' });
+  if (!ok) return;
+  showLoading();
+  try {
+    // ler → alterar → gravar com a versão mais nova do arquivo
+    const itens = await App.graph._readFile(CONFIG.listas.processos);
+    const idx = itens.findIndex(x => String(x.id) === String(processoId));
+    if (idx < 0) throw new Error('Processo não encontrado.');
+    const p = itens[idx];
+    const chk = JSON.parse(p.ChecklistJSON || '[]') || [];
+    const i = chk.findIndex(it => it && !it.concluido && _chkChave(it.nome) === chaveItem);
+    if (i < 0) { toast('Este item já estava marcado no checklist.', 'info'); }
+    else {
+      const eraTodos = chk.length > 0 && chk.every(x => x.concluido);
+      chk[i].concluido = true;
+      const campos = { ChecklistJSON: JSON.stringify(chk) };
+      const novo = _statusAutoChecklist(p.Status, eraTodos, chk.every(x => x.concluido), true);
+      if (novo) {
+        const hist = JSON.parse(p.HistoricoStatus || '[]') || [];
+        const agora = new Date();
+        hist.push({ data: agora.toLocaleDateString('pt-BR'), hora: agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), status: novo, usuario: 'Sistema (checklist)' });
+        campos.Status = novo; campos.HistoricoStatus = JSON.stringify(hist);
+      }
+      itens[idx] = { ...p, ...campos };
+      await App.graph._writeFile(CONFIG.listas.processos, itens);
+      registrarMovimentacao('Checklist marcado (Painel)', `${chk[i].nome} — ${p.TipoProcesso || ''} — ${p.ClienteNome || ''}`);
+      toast(`"${chk[i].nome}" marcado no checklist.${novo ? ` Status alterado para "${novo}".` : ''}`, 'success');
+    }
+    App.invalidateCache('processos');
+    hideLoading();
+    if (getRoute().page === 'painel') await renderPainelGerencial();
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
 function _iconeCard(card) {
   if (card.tipo === 'pessoal') return 'bi-person-vcard';
@@ -21295,7 +21421,7 @@ async function renderPainelGerencial() {
       <div style="font-size:13px;margin-top:2px">${_linkCli(p.ClienteId, p.ClienteNome)}${infoArmaLocalProcesso(p) ? ` <span style="color:var(--text-muted)">· ${esc(infoArmaLocalProcesso(p))}</span>` : ''}</div>
       <div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap"><span class="badge ${statusBadge(p.Status).cls}">${esc(statusBadge(p.Status).txt)}</span>${admin ? `<span class="badge badge-blue">${esc(p.Responsavel || '')}</span>` : ''}<span style="font-size:12px;color:var(--text-muted)">${_plDiasTxt(diasNoStatus(p))} neste status</span></div>
       ${ultRest && ultRest.motivo ? `<div style="font-size:12px;color:#6b21a8;margin-top:8px"><strong>Motivo da restituição:</strong> ${esc(ultRest.motivo)}</div>` : ''}
-      ${pend.length ? `<div style="font-size:12px;color:#374151;margin-top:8px"><strong>Falta no checklist:</strong> ${pend.map(i => esc(i.nome)).join(', ')}</div>` : '<div style="font-size:12px;color:var(--success);margin-top:8px"><i class="bi bi-check-circle-fill me-1"></i>Checklist completo</div>'}
+      ${pend.length ? `<div style="font-size:12px;color:#374151;margin-top:8px"><strong>Falta no checklist:</strong> ${pend.map(i => esc(i.nome) + _btnMarcarItem(p, i.nome)).join(', ')}</div>` : '<div style="font-size:12px;color:var(--success);margin-top:8px"><i class="bi bi-check-circle-fill me-1"></i>Checklist completo</div>'}
       <button class="btn btn-primary btn-sm" style="margin-top:10px" onclick="navigate('processos/detalhe',{id:'${escJs(String(p.id))}'})"><i class="bi bi-box-arrow-up-right me-1"></i>Abrir processo</button>
       ${outrosRest.length ? `<div id="painel-top-outros-rest" style="margin-top:10px;padding-top:8px;border-top:1px dashed #d8b4fe;font-size:12px"><strong style="color:#7e22ce"><i class="bi bi-arrow-return-left me-1"></i>Também restituídos (próximos da fila):</strong> ${outrosRest.map(x => `${_linkProc(x)} — ${_linkCli(x.ClienteId, x.ClienteNome)}`).join(' · ')}</div>` : ''}
       ${outrosMax.length ? `<div id="painel-top-outros" style="margin-top:10px;padding-top:8px;border-top:1px dashed #fcd34d;font-size:12px"><strong style="color:#b45309"><i class="bi bi-lightning-charge-fill me-1"></i>Também com prioridade máxima:</strong> ${outrosMax.map(x => `${_linkProc(x)}${infoArmaLocalProcesso(x) ? ` <span style="color:var(--text-muted)">(${esc(infoArmaLocalProcesso(x))})</span>` : ''}`).join(' · ')}</div>` : ''}
@@ -21329,7 +21455,7 @@ async function renderPainelGerencial() {
 
   const cardsHtml = cards.length ? cards.map(c => `<div class="card painel-card-cobranca" data-chave="${esc(c.chave)}" style="margin:0">
       <div class="card-header"><h3 style="font-size:14px"><i class="bi ${_iconeCard(c)} me-2" style="color:${c.tipo === 'pessoal' ? '#7c3aed' : c.tipo === 'assinar' ? '#b45309' : '#0891b2'}"></i>${esc(c.titulo)}</h3><div style="display:flex;gap:6px;align-items:center">${_tipoExtraCard(c) === 'clube' ? `<button class="btn btn-outline btn-sm btn-lista-clubes" style="padding:2px 8px;font-size:12px" onclick="abrirListaClubesCard('${escJs(c.chave)}')" title="Lista dos clientes separada por clube, para copiar ou mandar no WhatsApp do clube"><i class="bi bi-list-ul me-1"></i>Lista por clube</button>` : ''}<span class="badge badge-blue">${c.clientes.length} cliente(s)</span></div></div>
-      <div class="card-body" style="padding:0;max-height:340px;overflow-y:auto">${corpoCardCobrancaHtml(c)}</div></div>`).join('')
+      <div class="card-body" style="padding:0;max-height:340px;overflow-y:auto">${corpoCardCobrancaHtml(c, { marcar: true })}</div></div>`).join('')
     : `<div class="card"><div class="empty-state" style="padding:30px"><i class="bi bi-check2-all"></i><p>Nenhum documento pendente para cobrar.</p></div></div>`;
 
   el.innerHTML = `
@@ -21421,9 +21547,9 @@ function gruposGerenciaisOperador(processos, op, cfg) {
     { chave: 'parado', titulo: 'Parados (mais antigos primeiro)', cor: '#6b7280', itens: porDias(meus.filter(p => p.Status === 'Parado')) },
     { chave: 'email', titulo: `Aguardando Protocolo (email) há mais de ${cfg.gerencialDiasEmail} dias`, cor: '#0891b2', itens: porDias(meus.filter(p => p.Status === STATUS_EMAIL_PROT)).filter(x => x.dias > cfg.gerencialDiasEmail) },
     // V6.24: abertos há mais de N dias e ainda sem número de protocolo (os dos grupos acima não se repetem)
-    { chave: 'semprot', titulo: `Abertos há mais de ${cfg.gerencialDiasSemProtocolo} dias sem número de protocolo`, cor: '#dc2626', sufixoDias: ' desde a abertura',
-      itens: meus.filter(p => !STATUS_FECHADOS.includes(p.Status) && !['Restituído', 'Parado', 'Processo Futuro', STATUS_EMAIL_PROT].includes(p.Status) && !processoTemProtocolo(p) && p.DataAbertura)
-        .map(p => ({ p, dias: Math.max(0, -(daysBetween(normISO(p.DataAbertura)) || 0)) })).filter(x => x.dias > cfg.gerencialDiasSemProtocolo).sort((a, b) => b.dias - a.dias) },
+    { chave: 'semprot', titulo: `Abertos há mais de ${cfg.gerencialDiasSemProtocolo} dias sem número de protocolo`, cor: '#dc2626', sufixoDias: ' desde a abertura pelo operador',
+      itens: meus.filter(p => !STATUS_FECHADOS.includes(p.Status) && !['Restituído', 'Parado', 'Processo Futuro', STATUS_EMAIL_PROT].includes(p.Status) && !processoTemProtocolo(p) && inicioOperadorISO(p))
+        .map(p => ({ p, dias: Math.max(0, -(daysBetween(inicioOperadorISO(p)) || 0)) })).filter(x => x.dias > cfg.gerencialDiasSemProtocolo).sort((a, b) => b.dias - a.dias) },
   ];
 }
 const _chaveCobranca = p => `${p.id}|${p.Status}`;
@@ -22154,9 +22280,8 @@ async function iniciarApp() {
   }
 
   // Mostrar itens de menu restritos a Matheus e Simone
+  { const navVal = document.getElementById('nav-valores-processos'); if (navVal) navVal.style.display = ''; }   // V6.30: todos consultam
   if (isAdminUser()) {
-    const navVal = document.getElementById('nav-valores-processos');
-    if (navVal) navVal.style.display = '';
     const navMov = document.getElementById('nav-registro-movimentacoes');
     if (navMov) navMov.style.display = '';
     const navAcessos = document.getElementById('nav-acessos-portal');
@@ -24224,6 +24349,9 @@ async function moverRenovacaoCRAF(clienteId, destino) {
 // A cada 5 min confere também se saiu versão nova do sistema (sem Ctrl+F5).
 // ============================================================
 const ATUALIZACAO_INTERVALO_MS = 45 * 1000;
+// V6.30: gravou um arquivo de lista (processos, clientes...): a memória daquela lista é refeita a partir
+// do que acabou de ser gravado (sem baixar de novo).
+window.aoGravarArquivo = nome => { try { if (App._cache && nome in App._cache) App.invalidateCache(nome); } catch (e) {} };
 const VERSAO_INTERVALO_MS = 5 * 60 * 1000;
 // Páginas que não são redesenhadas sozinhas (formulários, WhatsApp — que já é em tempo real — etc.)
 // V6.29: arquivos de REGISTRO mudam o tempo todo (cada ação grava em "movimentacoes", cada login em
@@ -24319,7 +24447,12 @@ async function _conferirMudancasDados() {
   // Mudança feita por este próprio operador (gravou há pouco)? Não precisa redesenhar por ela.
   const locais = window._gravacoesLocais || {};
   const deOutros = mudados.filter(n => !(locais[n] && Date.now() - locais[n] < ATUALIZACAO_INTERVALO_MS + 15000));
-  mudados.forEach(n => { if (n in App._cache) App.invalidateCache(n); });
+  const etqNossas = (App.graph && App.graph._etagGravado) || {};
+  mudados.forEach(n => {
+    const soNosso = etqNossas[n] && etqNossas[n] === agora[n];   // a última gravação foi deste computador
+    if (!soNosso && App.graph && typeof App.graph.invalidarRecente === 'function') App.graph.invalidarRecente(n);
+    if (!soNosso && n in App._cache) App.invalidateCache(n);
+  });
   if (!deOutros.length) return;
   if (deOutros.includes('notificacoes') && typeof atualizarBadgeNotificacoes === 'function') atualizarBadgeNotificacoes();
   const { page } = getRoute();
@@ -24346,7 +24479,10 @@ function registrarLentidao(ev) {
   try {
     const lista = JSON.parse(localStorage.getItem(DIAG_CHAVE) || '[]');
     let pagina = ''; try { pagina = getRoute().page; } catch (e) {}
-    lista.push({ em: Date.now(), pagina, online: navigator.onLine !== false, ...ev, ms: Math.round(Number(ev && ev.ms) || 0) });
+    // V6.30: qualidade da conexão informada pelo navegador (quando disponível)
+    const cx = navigator.connection;
+    const rede = cx ? [cx.effectiveType, cx.rtt != null ? cx.rtt + ' ms' : '', cx.downlink != null ? cx.downlink + ' Mb/s' : ''].filter(Boolean).join(' · ') : '';
+    lista.push({ em: Date.now(), pagina, online: navigator.onLine !== false, ...(rede ? { rede } : {}), ...ev, ms: Math.round(Number(ev && ev.ms) || 0) });
     localStorage.setItem(DIAG_CHAVE, JSON.stringify(lista.slice(-300)));
     window._diagPendente = true;
   } catch (e) {}
@@ -24370,6 +24506,7 @@ async function enviarDiagnosticoLentidao() {
 }
 window.addEventListener('pagehide', () => { /* o envio fica para a próxima abertura (localStorage guarda) */ });
 
+const _diagS = ms => (Math.round((Number(ms) || 0) / 100) / 10).toLocaleString('pt-BR') + ' s';
 const DIAG_TIPOS = { leitura: 'Leitura OneDrive', gravacao: 'Gravação OneDrive', token: 'Login Microsoft', pagina: 'Página', whatsapp: 'Servidor WhatsApp' };
 async function renderConfigDiagnostico() {
   const el = document.getElementById('page-content');
@@ -24384,7 +24521,14 @@ async function renderConfigDiagnostico() {
   usuarios.forEach((u, k) => regs[k].forEach(x => todos.push({ ...x, usuario: u })));
   const ja = new Set(todos.filter(x => x.usuario === eu).map(x => `${x.em}|${x.tipo}|${x.nome}`));
   local.forEach(x => { if (!ja.has(`${x.em}|${x.tipo}|${x.nome}`)) todos.push({ ...x, usuario: eu }); });
-  const lista = todos.filter(x => x.em >= desde).sort((a, b) => b.em - a.em);
+  // V6.30: mais de 5 min = computador em espera/aba congelada (não é lentidão real): fica fora das contas
+  const ESPERA_MS = 300000;
+  const lista = todos.filter(x => x.em >= desde && !(x.ms > ESPERA_MS)).sort((a, b) => b.em - a.em);
+  // Onde o tempo das leituras lentas foi gasto (registros a partir da V6.30)
+  const det = lista.filter(x => x.tipo === 'leitura' && x.ok && x.resp != null);
+  const somaD = k => det.reduce((s2, x) => s2 + (Number(x[k]) || 0), 0);
+  const totD = somaD('tk') + somaD('resp') + somaD('dl');
+  const pctD = k => totD ? Math.round(somaD(k) / totD * 100) : 0;
   const conta = (f) => { const m = {}; lista.forEach(x => { const k = f(x); m[k] = (m[k] || 0) + 1; }); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
   const falhas = lista.filter(x => !x.ok).length;
   const media = lista.length ? Math.round(lista.reduce((s, x) => s + (x.ms || 0), 0) / lista.length / 100) / 10 : 0;
@@ -24400,6 +24544,11 @@ async function renderConfigDiagnostico() {
       <div><div style="font-size:12px;color:var(--text-muted)">Tempo médio</div><div style="font-size:24px;font-weight:800;color:#b45309">${media} s</div></div>
       <div style="margin-left:auto">Período: <select id="diag-dias" onchange="window._diagDias=this.value;renderConfigDiagnostico()">${[1, 7, 30].map(d => `<option value="${d}" ${d === dias ? 'selected' : ''}>${d === 1 ? 'Hoje e ontem' : 'Últimos ' + d + ' dias'}</option>`).join('')}</select></div>
     </div>
+    ${det.length ? `<div id="diag-onde" style="padding:0 20px 12px;font-size:12.5px"><strong>Onde o tempo das leituras lentas foi gasto</strong> (${det.length} leituras):
+      <span class="badge badge-blue">Login Microsoft ${pctD('tk')}%</span>
+      <span class="badge badge-orange">Esperando o OneDrive responder ${pctD('resp')}%</span>
+      <span class="badge badge-green">Baixando o arquivo ${pctD('dl')}%</span>
+      <div style="font-size:11.5px;color:var(--text-muted);margin-top:3px">Muito tempo "esperando responder" com arquivos pequenos = internet/servidor demorando para atender (não é o tamanho do arquivo). Muito tempo "baixando" = internet lenta ou arquivo grande.</div></div>` : ''}
     <div style="font-size:12px;color:var(--text-muted);padding:0 20px 12px">Registra só o que demorou (leituras e gravações acima de 4 s, páginas acima de 6 s, servidor do WhatsApp acima de 8 s) ou falhou. Cada computador envia seus registros a cada 10 minutos.</div></div>
     <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin-bottom:14px">
       ${tabela('Por usuário', conta(x => x.usuario))}
@@ -24414,7 +24563,7 @@ async function renderConfigDiagnostico() {
       <tbody id="diag-lista">${lista.slice(0, 200).map(x => `<tr>
         <td style="white-space:nowrap">${new Date(x.em).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })}</td>
         <td>${esc(x.usuario)}</td><td>${esc(DIAG_TIPOS[x.tipo] || x.tipo || '')}</td>
-        <td>${esc(x.nome || '')}${x.kb ? ` <span style="color:var(--text-muted)">(${x.kb} KB)</span>` : ''}${x.pagina && x.tipo !== 'pagina' ? ` <span style="color:var(--text-muted)">· em ${esc(x.pagina)}</span>` : ''}</td>
+        <td>${esc(x.nome || '')}${x.kb ? ` <span style="color:var(--text-muted)">(${x.kb} KB)</span>` : ''}${x.pagina && x.tipo !== 'pagina' ? ` <span style="color:var(--text-muted)">· em ${esc(x.pagina)}</span>` : ''}${x.resp != null ? `<div style="font-size:11px;color:var(--text-muted)">login ${_diagS(x.tk)} · resposta ${_diagS(x.resp)} · download ${_diagS(x.dl)}${x.rede ? ' · rede ' + esc(x.rede) : ''}</div>` : (x.rede ? `<div style="font-size:11px;color:var(--text-muted)">rede ${esc(x.rede)}</div>` : '')}</td>
         <td style="white-space:nowrap">${(Math.round((x.ms || 0) / 100) / 10).toLocaleString('pt-BR')} s</td>
         <td>${x.ok ? '<span class="badge badge-orange">lento</span>' : `<span class="badge badge-red">${esc(x.erro || 'falhou')}</span>`}${x.online === false ? ' <span class="badge badge-gray">sem internet</span>' : ''}</td></tr>`).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:20px">Nenhuma lentidão registrada no período.</td></tr>'}</tbody></table>
     </div></div>`;
