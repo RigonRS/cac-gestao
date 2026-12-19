@@ -4417,20 +4417,147 @@ function onEmissaoChange(val) {
 }
 // Guias que levam só a cidade/UF de destino (não têm clube)
 const TIPOS_GUIA_CIDADE = ['Caça', 'Mudança de Local de Acervo', 'Manutenção'];
+// ============================================================
+// V6.31: DESMEMBRAR GUIA DE TRÁFEGO AGRUPADA (várias armas num processo)
+// Cada arma escolhida vira um processo próprio, com os mesmos dados (cliente, operador, status,
+// checklist, demanda/orçamento). O valor é dividido pela regra do orçamento — a soma continua igual.
+// ============================================================
+// Divide o valor do processo entre as armas (peso de cada posição pela regra do orçamento)
+function _valoresDesmembrar(tipo, valorTotal, n, separados) {
+  const pesos = Array.from({ length: n }, (_, k) => valorOrcPosicao(tipo, k, 1) || 1);
+  const somaPesos = pesos.reduce((a, b) => a + b, 0) || 1;
+  const total = Number(valorTotal) || 0;
+  const novos = separados.map(k => Math.round(total * pesos[k] / somaPesos * 100) / 100);
+  const fica = Math.round((total - novos.reduce((a, b) => a + b, 0)) * 100) / 100;
+  return { fica, novos };
+}
+async function abrirDesmembrarGuia(processoId) {
+  let p;
+  try { p = await App.graph.getItem(CONFIG.listas.processos, processoId); } catch (e) { toast(e.message, 'error'); return; }
+  const dados = _dadosEspProc(p);
+  const lista = Array.isArray(dados.armaIds) ? dados.armaIds : [];
+  if (lista.length < 2) { toast('Este processo tem só uma arma.', 'info'); return; }
+  const descs = await Promise.all(lista.map(async v => {
+    const pts = String(v).split('|');
+    try { const a = await _itemParaMostrar('armas', pts[0]); return [a.Especie, a.Marca, a.Modelo, a.Calibre].filter(Boolean).join(' ') + (a.NumeroSerie ? ` (${a.NumeroSerie})` : ''); }
+    catch (e) { return [pts[2], pts[3]].filter(Boolean).join(' ') || pts[0]; }
+  }));
+  document.getElementById('modal-desmembrar')?.remove();
+  const m = document.createElement('div');
+  m.id = 'modal-desmembrar';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px';
+  m.innerHTML = `<div style="background:#fff;border-radius:12px;padding:22px;max-width:560px;width:100%;max-height:90vh;overflow-y:auto">
+    <h3 style="margin:0 0 6px;font-size:16px"><i class="bi bi-scissors me-2" style="color:var(--accent)"></i>Desmembrar Guia de Tráfego</h3>
+    <p style="font-size:12.5px;color:var(--text-muted);margin:0 0 12px">Marque as armas que vão para um processo próprio (uma guia para cada arma marcada). As desmarcadas continuam juntas neste processo. O orçamento, a demanda e o valor total continuam os mesmos.</p>
+    <div id="desm-lista">${descs.map((d, i) => `<label style="display:flex;gap:8px;align-items:center;padding:7px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px;cursor:pointer;font-size:13px">
+      <input type="checkbox" class="desm-chk" value="${i}" onchange="_desmAtualizar('${escJs(String(processoId))}')"> ${i + 1}. ${esc(d)}</label>`).join('')}</div>
+    <div style="display:flex;gap:8px;margin:4px 0 10px"><button class="btn btn-ghost btn-sm" onclick="document.querySelectorAll('.desm-chk').forEach((c,i)=>c.checked=i>0);_desmAtualizar('${escJs(String(processoId))}')">Separar todas (1 processo por arma)</button></div>
+    <div id="desm-resumo" style="font-size:12.5px;background:var(--bg-secondary);border-radius:8px;padding:8px 10px;min-height:20px"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+      <button class="btn btn-outline btn-sm" onclick="document.getElementById('modal-desmembrar').remove()">Cancelar</button>
+      <button class="btn btn-primary btn-sm" id="desm-confirmar" disabled onclick="confirmarDesmembrarGuia('${escJs(String(processoId))}')"><i class="bi bi-scissors me-1"></i>Desmembrar</button>
+    </div></div>`;
+  m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+  document.body.appendChild(m);
+  window._desmCtx = { id: String(processoId), n: lista.length, tipo: p.TipoProcesso, valor: Number(p.ValorProcesso) || 0 };
+  _desmAtualizar(processoId);
+}
+function _desmAtualizar() {
+  const c = window._desmCtx; if (!c) return;
+  const sel = [...document.querySelectorAll('.desm-chk:checked')].map(x => Number(x.value));
+  const btn = document.getElementById('desm-confirmar');
+  const res = document.getElementById('desm-resumo');
+  const valido = sel.length > 0 && sel.length < c.n;
+  if (btn) btn.disabled = !valido;
+  if (!res) return;
+  if (!sel.length) { res.innerHTML = '<span style="color:var(--text-muted)">Marque ao menos uma arma.</span>'; return; }
+  if (sel.length >= c.n) { res.innerHTML = '<span style="color:#b45309">Deixe ao menos uma arma neste processo.</span>'; return; }
+  const v = _valoresDesmembrar(c.tipo, c.valor, c.n, sel);
+  res.innerHTML = `Este processo fica com <strong>${c.n - sel.length} arma(s)</strong> — ${fmtMoeda(v.fica)}<br>Novos processos: ${sel.map((k, i) => `arma ${k + 1} — ${fmtMoeda(v.novos[i])}`).join(' · ')}`;
+}
+async function confirmarDesmembrarGuia(processoId) {
+  const sel = [...document.querySelectorAll('.desm-chk:checked')].map(x => Number(x.value)).sort((a, b) => a - b);
+  showLoading();
+  try {
+    // ler → alterar → gravar com a versão mais nova do arquivo (tudo numa gravação só)
+    const itens = await App.graph._readFile(CONFIG.listas.processos);
+    const idx = itens.findIndex(x => String(x.id) === String(processoId));
+    if (idx < 0) throw new Error('Processo não encontrado.');
+    const p = itens[idx];
+    const dados = _dadosEspProc(p);
+    const lista = Array.isArray(dados.armaIds) ? dados.armaIds.slice() : [];
+    if (!sel.length || sel.length >= lista.length || sel.some(k => k >= lista.length)) throw new Error('Seleção inválida — confira as armas e tente de novo.');
+    const v = _valoresDesmembrar(p.TipoProcesso, p.ValorProcesso, lista.length, sel);
+    const agora = new Date();
+    const usuario = getCurrentUserName();
+    const entrada = txt => ({ data: agora.toLocaleDateString('pt-BR'), hora: agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), status: txt, usuario });
+    const hist = JSON.parse(p.HistoricoStatus || '[]') || [];
+    const acervoDe = a => String(a).split('|')[1] || dados.acervo || '';
+    const novos = sel.map((k, i) => {
+      const arma = lista[k];
+      const d2 = { ...dados, armaId: arma, acervo: acervoDe(arma), desmembradoDe: String(p.id) };
+      delete d2.armaIds;
+      const novo = { ...p, id: `${Date.now()}${Math.random().toString(36).substr(2, 6)}${i}`,
+        ValorProcesso: v.novos[i], DadosEspecificosJSON: JSON.stringify(d2),
+        NumeroProtocolo: '', DataProtocoloSistema: null,
+        HistoricoStatus: JSON.stringify(hist.concat([entrada(`Desmembrado — arma separada do processo original`)])) };
+      return novo;
+    });
+    const ficam = lista.filter((_, k) => !sel.includes(k));
+    const dFica = { ...dados, armaId: ficam[0], acervo: acervoDe(ficam[0]) };
+    if (ficam.length > 1) dFica.armaIds = ficam; else delete dFica.armaIds;
+    itens[idx] = { ...p, ValorProcesso: v.fica, DadosEspecificosJSON: JSON.stringify(dFica),
+      HistoricoStatus: JSON.stringify(hist.concat([entrada(`Desmembrado — ${sel.length} arma(s) separada(s) em processo(s) próprio(s)`)])) };
+    await App.graph._writeFile(CONFIG.listas.processos, itens.concat(novos));
+    App.invalidateCache('processos');
+    registrarMovimentacao('Guia desmembrada', `${p.ClienteNome || ''} — ${sel.length} arma(s) separada(s) (${novos.length + 1} processos)`);
+    document.getElementById('modal-desmembrar')?.remove();
+    toast(`Guia desmembrada: ${novos.length} novo(s) processo(s) criado(s).`, 'success');
+    hideLoading();
+    await renderProcessoDetalhe(processoId);
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
+}
+
 function onTipoGuiaChange(tipo) {
   document.getElementById('guia-caca').style.display  = TIPOS_GUIA_CIDADE.includes(tipo) ? '' : 'none';
   document.getElementById('guia-clube').style.display = (tipo === 'Caça-Treinamento Tiro' || tipo === 'Tiro Esportivo') ? '' : 'none';
+}
+// V6.31: separa um endereço escrito numa linha só em { endereco: logradouro, número e bairro; cep; cidade }.
+// Ex.: "Rua X, 120 - Centro, Passo Fundo - RS, CEP 99010-000" -> "Rua X, 120, Centro" / "99010-000" / "Passo Fundo/RS"
+const _UFS_BR = /^(AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)$/i;
+function partesEnderecoClube(txt) {
+  let s = String(txt || '').trim();
+  let cep = '';
+  const mc = s.match(/(?:CEP[:\s.]*)?(\d{2}\.?\d{3}-?\d{3})(?!\d)/i);
+  if (mc) { const d = mc[1].replace(/\D/g, ''); cep = d.slice(0, 5) + '-' + d.slice(5); s = s.replace(mc[0], ' '); }
+  const partes = s.split(/\s*[,;]\s*|\s+[-–]\s+/).map(x => x.trim()).filter(x => x && !/^cep$/i.test(x));
+  let cidade = '';
+  const ult = partes[partes.length - 1] || '';
+  const mUf = ult.match(/^(.+?)\s*[\/-]\s*([A-Za-z]{2})$/);
+  if (partes.length >= 2 && _UFS_BR.test(ult)) { partes.pop(); cidade = partes.pop() + '/' + ult.toUpperCase(); }
+  else if (mUf && _UFS_BR.test(mUf[2])) { partes.pop(); cidade = mUf[1].trim() + '/' + mUf[2].toUpperCase(); }
+  return { endereco: partes.join(', '), cep, cidade };
+}
+// Preenche endereço (logradouro, nº, bairro), CEP e cidade do clube nos formulários de guia
+function _preencherEndClube(cl, endEl, cepEl, cidEl) {
+  if (!cepEl && !cidEl) { if (endEl) endEl.value = (cl && cl.Endereco) || ''; return; }   // formulário sem os campos separados
+  const pt = partesEnderecoClube(cl && cl.Endereco);
+  if (endEl) endEl.value = pt.endereco;
+  if (cepEl) cepEl.value = pt.cep;
+  if (cidEl) cidEl.value = pt.cidade;
 }
 function preencherClubeGuia(clubeId, prefix) {
   const nomeEl = document.getElementById(`${prefix}-nomeClube`);
   const crEl   = document.getElementById(`${prefix}-crClube`);
   const endEl  = document.getElementById(`${prefix}-enderecoClube`);
-  if (!clubeId) { if(nomeEl) nomeEl.value=''; if(crEl) crEl.value=''; if(endEl) endEl.value=''; return; }
+  const cepEl  = document.getElementById(`${prefix}-cepClube`);
+  const cidEl  = document.getElementById(`${prefix}-cidadeClube`);
+  if (!clubeId) { [nomeEl, crEl, endEl, cepEl, cidEl].forEach(x => { if (x) x.value = ''; }); return; }
   const cl = (window._clubesCadastrados || []).find(c => String(c.id) === String(clubeId));
   if (!cl) return;
   if (nomeEl) nomeEl.value = cl.Title || '';
   if (crEl)   crEl.value   = cl.CertificadoRegistro || '';
-  if (endEl)  endEl.value  = cl.Endereco || '';
+  _preencherEndClube(cl, endEl, cepEl, cidEl);
 }
 async function onClienteCRAFChange(val, clienteId) {
   if (!val) return;
@@ -4952,8 +5079,10 @@ async function alterarStatusNaLista(id, novoStatus) {
 async function renderMeusProcessos(tab = 'aprotocolar') {
   document.getElementById('page-title').textContent = 'Meus Processos';
   const currentUser = getCurrentUserName();
-  const processos = await App.getProcessos();
+  const [processos, _clientesMP] = await Promise.all([App.getProcessos(), App.getClientes().catch(() => [])]);
   const doUsuario = processos.filter(p => p.Responsavel === currentUser);
+  // V6.31: clientes com verificação em 2 etapas (selo "2FA" no cartão do cliente)
+  const _cli2fa = new Set((_clientesMP || []).filter(c => c.VerificacaoEtapas === 'Sim').map(c => String(c.id)));
 
   // Só o NÚMERO DE PROTOCOLO tira de "A Protocolar" e passa para "Protocolados".
   // (GRU paga sozinha não conta — o processo pode ter GRU paga e ainda não estar protocolado.)
@@ -5040,7 +5169,7 @@ async function renderMeusProcessos(tab = 'aprotocolar') {
     return `
       <div class="card" style="margin-bottom:16px">
         <div class="card-header" style="cursor:pointer" onclick="navigate('clientes/perfil',{id:'${clienteId}'})">
-          <h3><i class="bi bi-person-fill me-2"></i>${esc(nome)}</h3>
+          <h3><i class="bi bi-person-fill me-2"></i>${esc(nome)}${_cli2fa.has(String(clienteId)) ? ' <span class="badge badge-blue selo-2fa" title="Verificação em 2 etapas ativa" style="font-size:11px;vertical-align:middle"><i class="bi bi-shield-lock-fill"></i> 2FA</span>' : ''}</h3>
           <span style="font-size:12px;color:var(--text-muted)">${listaProcessos.length} processo(s)</span>
         </div>
         <div class="card-body" style="padding:0">
@@ -5554,7 +5683,9 @@ function buildCamposGuia(armasOpts, clienteId) {
       </div>
       <div><label>Nome do Clube de Tiro</label><input id="proc-nomeClube" name="proc_nomeClube" /></div>
       <div><label>CR do Clube</label><input id="proc-crClube" name="proc_crClube" /></div>
-      <div style="grid-column:span 2"><label>Endereço do Clube</label><input id="proc-enderecoClube" name="proc_enderecoClube" /></div>
+      <div style="grid-column:span 2"><label>Endereço do Clube <span style="font-weight:400;color:var(--text-muted)">(logradouro, número e bairro)</span></label><input id="proc-enderecoClube" name="proc_enderecoClube" /></div>
+      <div><label>CEP do Clube</label><input id="proc-cepClube" name="proc_cepClube" oninput="this.value=fmtCEP(this.value)" maxlength="9" /></div>
+      <div><label>Cidade do Clube</label><input id="proc-cidadeClube" name="proc_cidadeClube" placeholder="Cidade/UF" /></div>
     </div></div>
     ${endOrigemOpts ? `<div id="proc-guia-origem" style="margin-top:12px"><div class="form-grid">
       <div style="grid-column:span 2"><label>Endereço de Origem da Guia</label>
@@ -7742,6 +7873,7 @@ async function renderProcessoDetalhe(id) {
 
   // Pré-processa dadosEsp: resolve IDs de cliente para nomes e IDs de arma para descrição
   const dadosEsp = {};
+  window._armasDescDetalhe = null;
   {
     const _resolveArma = async (armaIdStr) => {
       if (!armaIdStr) return armaIdStr;
@@ -7749,7 +7881,7 @@ async function renderProcessoDetalhe(id) {
       const parts = String(armaIdStr).split('|');
       // Guias automáticas guardam só o id da arma (sem "|"): mesmo assim buscamos os dados
       try {
-        const a = await App.graph.getItem(CONFIG.listas.armas, parts[0]);
+        const a = await _itemParaMostrar('armas', parts[0]);   // V6.31: da memória (antes baixava o arquivo de armas a cada arma)
         const desc = [a.Especie||parts[2]||'', a.Marca||'', a.Modelo||'', a.Calibre||parts[3]||''].filter(Boolean).join(' ').trim();
         return desc || armaIdStr;
       } catch(e) {
@@ -7771,6 +7903,16 @@ async function renderProcessoDetalhe(id) {
       if (k === 'docCrafId' || k === 'docCrafIds') continue;   // vínculo interno com o CRAF
       if (k === 'armaIds') {
         if (Array.isArray(v) && v.length > 1) dadosEsp[k] = (await Promise.all(v.map(_resolveArma))).join(' · ');
+        if (Array.isArray(v) && v.length > 1) window._armasDescDetalhe = await Promise.all(v.map(_resolveArma));
+        continue;
+      }
+      // V6.31: guia de tiro — endereço do clube só com logradouro, número e bairro; CEP e cidade à parte
+      if (k === 'enderecoClube' && processo.TipoProcesso === 'Guia de Tráfego' && ['Tiro Esportivo', 'Caça-Treinamento Tiro'].includes(dadosEspRaw.tipoGuia)) {
+        const pt = (dadosEspRaw.cepClube || dadosEspRaw.cidadeClube) ? { endereco: v, cep: '', cidade: '' } : partesEnderecoClube(v);
+        dadosEsp.enderecoClube = pt.endereco || v;
+        const cep = dadosEspRaw.cepClube || pt.cep, cid = dadosEspRaw.cidadeClube || pt.cidade;
+        if (cep) dadosEsp.cepClube = cep;
+        if (cid) dadosEsp.cidadeClube = cid;
         continue;
       }
       if (k === 'armaId' && Array.isArray(dadosEspRaw.armaIds) && dadosEspRaw.armaIds.length > 1) continue;
@@ -7857,17 +7999,21 @@ async function renderProcessoDetalhe(id) {
             <div class="info-grid">
               ${(() => {
                 const _guiaTiroEsportivo = processo.TipoProcesso === 'Guia de Tráfego' && (dadosEsp.tipoGuia === 'Tiro Esportivo' || dadosEsp.tipoGuia === 'Caça-Treinamento Tiro');
-                const _clubeKeys = { nomeClube: 'Nome do Clube', crClube: 'CR do Clube', enderecoClube: 'Endereço do Clube' };
+                const _clubeKeys = { nomeClube: 'Nome do Clube', crClube: 'CR do Clube', enderecoClube: 'Endereço do Clube', cepClube: 'CEP do Clube', cidadeClube: 'Cidade do Clube' };
+                const _podeDesmembrar = processo.TipoProcesso === 'Guia de Tráfego' && armasDoProcesso(processo, dadosEspRaw).length > 1 && !STATUS_FECHADOS.includes(processo.Status);
                 return Object.entries(dadosEsp).filter(([,v]) => v).map(([k,v]) => {
                 const LABELS_DADOS = {
                   armaId: 'Arma', armaIds: 'Armas', acervo: 'Acervo', armaIdVendedor: 'Arma do Vendedor', armaIdMesmoTitular: 'Arma',
                   nomeComprador: 'Nome do Comprador', nomeVendedor: 'Nome do Vendedor',
                   compradorSistema: 'Comprador no Sistema', vendedorSistema: 'Vendedor no Sistema',
-                  nomeClube: 'Nome do Clube', crClube: 'CR do Clube', enderecoClube: 'Endereço do Clube', tipoGuia: 'Tipo de Guia',
+                  nomeClube: 'Nome do Clube', crClube: 'CR do Clube', enderecoClube: 'Endereço do Clube', cepClube: 'CEP do Clube', cidadeClube: 'Cidade do Clube', tipoGuia: 'Tipo de Guia', desmembradoDe: 'Desmembrado do processo',
                   endMudancaOrigem: 'Endereço de Origem', endMudancaDestino: 'Endereço de Destino',
                 };
                 const label = LABELS_DADOS[k] || esc(k.replace(/([A-Z])/g,' $1').trim());
                 const copiavel = _guiaTiroEsportivo && _clubeKeys[k];
+                if (k === 'desmembradoDe') return `<div class="info-item"><label>${label}</label><div class="value"><a style="cursor:pointer;color:var(--accent)" onclick="navigate('processos/detalhe',{id:'${escJs(String(v))}'})">abrir o processo original</a></div></div>`;
+                if (k === 'armaIds' && window._armasDescDetalhe) return `<div class="info-item" style="grid-column:1/-1"><label>${label}</label><div class="value" id="armas-guia-lista">${window._armasDescDetalhe.map((d, i) => `<div><i class="bi bi-crosshair me-1" style="color:var(--text-muted)"></i>${i + 1}. ${esc(String(d))}</div>`).join('')}</div>
+                  ${_podeDesmembrar ? `<button class="btn btn-outline btn-sm" id="btn-desmembrar-guia" style="margin-top:8px" onclick="abrirDesmembrarGuia('${escJs(String(id))}')" title="Separar as armas em processos próprios"><i class="bi bi-scissors me-1"></i>Desmembrar</button>` : ''}</div>`;
                 return `<div class="info-item"><label>${label}</label><div class="value" style="display:flex;align-items:center;gap:6px">${esc(String(v))}${copiavel ? `<button class="btn-copy" onclick="copiarCampo(this)" data-val="${esc(String(v))}" title="Copiar ${esc(_clubeKeys[k])}"><i class="bi bi-clipboard"></i></button>` : ''}</div></div>`;
               }).join('');
               })()}
@@ -8594,7 +8740,7 @@ async function deferirProcesso(id) {
             UFGuia:       dados.ufGuia || '',
             NomeClubeTiro:     dados.nomeClube || '',
             CRClubeTiro:       dados.crClube || '',
-            EnderecoClubeTiro: dados.enderecoClube || '',
+            EnderecoClubeTiro: [dados.enderecoClube, dados.cidadeClube, dados.cepClube ? 'CEP ' + dados.cepClube : ''].filter(Boolean).join(', '),
             EnderecoGuia:      dados.endOrigemGuia || '',
             NumeroGT:     p.NumeroProtocolo || '',
             DataEmissao:  _dataEmissaoGuia || null,
@@ -16550,7 +16696,7 @@ async function salvarProcessoEdicao(e, id) {
   // Preserva campos de automação/vínculo que NÃO estão no formulário (senão o extra some).
   // Ex.: guias de tráfego automáticas guardam "extraSourceId" — sem ele a comissão nunca entra.
   const _origDados = window._processoEditDadosOrig || {};
-  ['geradoAutomatico','processoPaiId','extraSourceId','extraViaGuias','valorAtrelado','tipoAtrelado','atreladoId','cnpjFornecedor','cnpjVendedor','armaIds','acervo','docCrafIds','docCrafId'].forEach(k => {
+  ['geradoAutomatico','processoPaiId','extraSourceId','extraViaGuias','valorAtrelado','tipoAtrelado','atreladoId','cnpjFornecedor','cnpjVendedor','armaIds','acervo','docCrafIds','docCrafId','desmembradoDe'].forEach(k => {
     if (_origDados[k] !== undefined && dadosEsp[k] === undefined) dadosEsp[k] = _origDados[k];
   });
   // Renovação de CRAF com várias armas: lista editada (sempre fica ao menos uma)
@@ -20307,7 +20453,9 @@ async function abrirCascataDemanda(demandaId, itemIdx) {
             <select id="casc-clubesel-${r}" onchange="preencherClubeCasc(${r},this.value)"><option value="">Digitar manualmente...</option>${clubeOpts}</select></div>
           <div><label>Nome do Clube de Tiro</label><input id="casc-nomeClube-${r}" /></div>
           <div><label>CR do Clube</label><input id="casc-crClube-${r}" /></div>
-          <div style="grid-column:span 2"><label>Endereço do Clube</label><input id="casc-enderecoClube-${r}" /></div>
+          <div style="grid-column:span 2"><label>Endereço do Clube <span style="font-weight:400;color:var(--text-muted)">(logradouro, número e bairro)</span></label><input id="casc-enderecoClube-${r}" /></div>
+          <div><label>CEP do Clube</label><input id="casc-cepClube-${r}" oninput="this.value=fmtCEP(this.value)" maxlength="9" /></div>
+          <div><label>Cidade do Clube</label><input id="casc-cidadeClube-${r}" placeholder="Cidade/UF" /></div>
         </div></div>
         ${endOrigemOpts ? `<div id="casc-origem-${r}" style="margin-top:10px"><div class="form-grid">
           <div style="grid-column:span 2"><label>Endereço de Origem da Guia</label><select id="casc-endOrigem-${r}">${endOrigemOpts}</select></div>
@@ -20404,6 +20552,8 @@ async function criarProcessosCascata() {
         const nomeClube = g(`casc-nomeClube-${r}`);     if (nomeClube) dadosEsp.nomeClube = nomeClube;
         const crClube = g(`casc-crClube-${r}`);         if (crClube) dadosEsp.crClube = crClube;
         const endClube = g(`casc-enderecoClube-${r}`);  if (endClube) dadosEsp.enderecoClube = endClube;
+        const cepClube = g(`casc-cepClube-${r}`);       if (cepClube) dadosEsp.cepClube = cepClube;
+        const cidClube = g(`casc-cidadeClube-${r}`);    if (cidClube) dadosEsp.cidadeClube = cidClube;
         const endOrigem = g(`casc-endOrigem-${r}`);     if (endOrigem) dadosEsp.endOrigemGuia = endOrigem;
         const endMudO = g(`casc-endMudOrigem-${r}`);    if (endMudO) dadosEsp.endMudancaOrigem = endMudO;
         const endMudD = g(`casc-endMudDestino-${r}`);   if (endMudD) dadosEsp.endMudancaDestino = endMudD;
@@ -20545,12 +20695,14 @@ function preencherClubeCasc(r, clubeId) {
   const nomeEl = document.getElementById(`casc-nomeClube-${r}`);
   const crEl   = document.getElementById(`casc-crClube-${r}`);
   const endEl  = document.getElementById(`casc-enderecoClube-${r}`);
-  if (!clubeId) { if (nomeEl) nomeEl.value=''; if (crEl) crEl.value=''; if (endEl) endEl.value=''; return; }
+  const cepEl  = document.getElementById(`casc-cepClube-${r}`);
+  const cidEl  = document.getElementById(`casc-cidadeClube-${r}`);
+  if (!clubeId) { [nomeEl, crEl, endEl, cepEl, cidEl].forEach(x => { if (x) x.value = ''; }); return; }
   const cl = (window._clubesCadastrados || []).find(c => String(c.id) === String(clubeId));
   if (!cl) return;
   if (nomeEl) nomeEl.value = cl.Title || '';
   if (crEl)   crEl.value   = cl.CertificadoRegistro || '';
-  if (endEl)  endEl.value  = cl.Endereco || '';
+  _preencherEndClube(cl, endEl, cepEl, cidEl);
 }
 function onCascMudanca(r, qual, val) {
   const inp = document.getElementById(qual === 'origem' ? `casc-endMudOrigem-${r}` : `casc-endMudDestino-${r}`);
@@ -20610,7 +20762,9 @@ async function abrirCascataGuiasCriadas(guiaIds, clienteId) {
             <select id="casc-clubesel-${r}" onchange="preencherClubeCasc(${r},this.value)"><option value="">Digitar manualmente...</option>${clubeOpts}</select></div>
           <div><label>Nome do Clube de Tiro</label><input id="casc-nomeClube-${r}" /></div>
           <div><label>CR do Clube</label><input id="casc-crClube-${r}" /></div>
-          <div style="grid-column:span 2"><label>Endereço do Clube</label><input id="casc-enderecoClube-${r}" /></div>
+          <div style="grid-column:span 2"><label>Endereço do Clube <span style="font-weight:400;color:var(--text-muted)">(logradouro, número e bairro)</span></label><input id="casc-enderecoClube-${r}" /></div>
+          <div><label>CEP do Clube</label><input id="casc-cepClube-${r}" oninput="this.value=fmtCEP(this.value)" maxlength="9" /></div>
+          <div><label>Cidade do Clube</label><input id="casc-cidadeClube-${r}" placeholder="Cidade/UF" /></div>
         </div></div>
         ${endOrigemOpts ? `<div id="casc-origem-${r}" style="margin-top:10px"><div class="form-grid">
           <div style="grid-column:span 2"><label>Endereço de Origem da Guia</label><select id="casc-endOrigem-${r}">${endOrigemOpts}</select></div>
@@ -20665,6 +20819,8 @@ async function salvarCascataGuias() {
       const nomeClube = g(`casc-nomeClube-${r}`);     if (nomeClube) dadosEsp.nomeClube = nomeClube;
       const crClube = g(`casc-crClube-${r}`);         if (crClube) dadosEsp.crClube = crClube;
       const endClube = g(`casc-enderecoClube-${r}`);  if (endClube) dadosEsp.enderecoClube = endClube;
+      const cepClube = g(`casc-cepClube-${r}`);       if (cepClube) dadosEsp.cepClube = cepClube;
+      const cidClube = g(`casc-cidadeClube-${r}`);    if (cidClube) dadosEsp.cidadeClube = cidClube;
       const endOrigem = g(`casc-endOrigem-${r}`);     if (endOrigem) dadosEsp.endOrigemGuia = endOrigem;
       const endMudO = g(`casc-endMudOrigem-${r}`);    if (endMudO) dadosEsp.endMudancaOrigem = endMudO;
       const endMudD = g(`casc-endMudDestino-${r}`);   if (endMudD) dadosEsp.endMudancaDestino = endMudD;
