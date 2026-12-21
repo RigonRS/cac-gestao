@@ -745,8 +745,8 @@ async function renderDashboard() {
   vencimentos.sort((a, b) => a.dias - b.dias);
 
   const v60 = [];
-  const crafRenovDash = crafsEmRenovacao(processos, documentos);   // CRAF com renovação protocolada ("Em renovação")
-  documentos.forEach(d => { if (semAnaliseVenc.has(String(d.ClienteId))) return; if (d.Desconsiderada === 'sim') return; if (d.TipoDocumento === 'CRAF' && crafRenovDash[String(d.id)]) return; if (d.DataValidade) { const iso = normISO(d.DataValidade); const dias = iso ? daysBetween(iso) : null; if (dias !== null && dias >= 0 && dias <= 60) v60.push({ tipo: d.TipoDocumento, cliente: d.ClienteNome, data: iso, dias, clienteId: d.ClienteId }); } });
+  const crafRenovDash = docsEmRenovacao(processos, documentos);   // CRAF / Guia de Tráfego "Em renovação"
+  documentos.forEach(d => { if (semAnaliseVenc.has(String(d.ClienteId))) return; if (d.Desconsiderada === 'sim') return; if (crafRenovDash[String(d.id)]) return; if (d.DataValidade) { const iso = normISO(d.DataValidade); const dias = iso ? daysBetween(iso) : null; if (dias !== null && dias >= 0 && dias <= 60) v60.push({ tipo: d.TipoDocumento, cliente: d.ClienteNome, data: iso, dias, clienteId: d.ClienteId }); } });
   clientes.forEach(c => { if (naoAnalisaVencimentos(c)) return; if (c.DataValidadeCR) { const iso = normISO(c.DataValidadeCR); const dias = iso ? daysBetween(iso) : null; if (dias !== null && dias >= 0 && dias <= 60) v60.push({ tipo: 'CR', cliente: c.Title, data: iso, dias, clienteId: c.id }); } });
   v60.sort((a, b) => a.dias - b.dias);
   const idsVIP = new Set(clientes.filter(clienteVIP).map(c => String(c.id)));
@@ -1212,6 +1212,49 @@ function crafsEmRenovacao(processos, docs) {
     armasDoProcesso(p).forEach(a => { const d = crafDoProcessoRenovacao(p, null, docs, a); if (d) mapa[String(d.id)] = p; });
   });
   return mapa;
+}
+// ---- V6.32: renovação de Guia de Tráfego ----
+// O processo guarda em "docGuiaIds" { armaId: id da guia antiga } a guia que ele está renovando.
+// docId -> processo de guia ainda aberto que renova essa guia (vale desde a abertura do processo).
+function guiasEmRenovacao(processos) {
+  const mapa = {};
+  (processos || []).forEach(p => {
+    if (!p || p.TipoProcesso !== 'Guia de Tráfego' || STATUS_FECHADOS.includes(p.Status)) return;
+    guiasRenovadasDoProcesso(p).forEach(id => { mapa[id] = p; });
+  });
+  return mapa;
+}
+// Ids das guias antigas que o processo renova (só das armas que continuam nele)
+function guiasRenovadasDoProcesso(p, dados) {
+  dados = dados || _dadosEspProc(p);
+  if (!dados.docGuiaIds || typeof dados.docGuiaIds !== 'object') return [];
+  const armas = armasDoProcesso(p, dados);
+  return Object.entries(dados.docGuiaIds).filter(([a, id]) => id && armas.includes(String(a))).map(([, id]) => String(id));
+}
+// CRAF (com renovação protocolada) + Guia de Tráfego (com processo de renovação aberto)
+function docsEmRenovacao(processos, docs) { return { ...crafsEmRenovacao(processos, docs), ...guiasEmRenovacao(processos) }; }
+// Tira do vínculo as guias das armas que saíram do processo (edição / desmembramento)
+function ajustarGuiasRenovadas(dados) {
+  if (!dados || !dados.docGuiaIds) return dados;
+  const armas = armasDoProcesso(null, dados);
+  const f = Object.fromEntries(Object.entries(dados.docGuiaIds).filter(([a]) => armas.includes(String(a))));
+  if (Object.keys(f).length) dados.docGuiaIds = f; else delete dados.docGuiaIds;
+  return dados;
+}
+// Guia renovada foi deferida: a guia antiga sai sozinha do controle de validades.
+// Guarda o estado anterior em "rev.docsAntes" para o "Reverter Deferimento" desfazer.
+async function desconsiderarGuiasRenovadas(p, dados, rev) {
+  const hist = [];
+  for (const id of guiasRenovadasDoProcesso(p, dados)) {
+    let doc; try { doc = await App.graph.getItem(CONFIG.listas.documentos, id); } catch (e) { continue; }   // guia já excluída
+    if (!doc || doc.TipoDocumento !== 'Guia de Tráfego' || doc.Desconsiderada === 'sim') continue;
+    rev.docsAntes = rev.docsAntes || [];
+    rev.docsAntes.push({ id: String(id), fields: { Desconsiderada: doc.Desconsiderada || 'nao', DataDesconsiderada: doc.DataDesconsiderada || null, DesconsideradaPor: doc.DesconsideradaPor || null } });
+    await App.graph.updateItem(CONFIG.listas.documentos, id, { Desconsiderada: 'sim', DataDesconsiderada: hojeISO(), DesconsideradaPor: getCurrentUserName() });
+    hist.push({ clienteId: p.ClienteId, doc, acao: 'Desconsiderada' });
+  }
+  if (hist.length) { App.invalidateCache('documentos'); await registrarHistDocVarios(hist); }
+  return hist.length;
 }
 // Valor da taxa (GRU) de um tipo de processo — 0 quando não há taxa cadastrada.
 function taxaProcessoTipo(tipo) { const t = TAXAS_PROCESSO[tipo]; return (t == null) ? 0 : (Number(t) || 0); }
@@ -3376,7 +3419,7 @@ function _docsRowsHtml(docs, clienteId) {
     const statusCell = desconsiderada
       ? `<span class="badge badge-gray" title="Não entra mais no controle de validades — fica apenas como histórico"><i class="bi bi-eye-slash me-1"></i>Desconsiderada</span>`
       : procRenov
-        ? `<span class="badge badge-purple" style="cursor:pointer" onclick="navigate('processos/detalhe',{id:'${procRenov.id}'})" title="${esc(procRenov.TipoProcesso)} protocolado (N° ${esc(procRenov.NumeroProtocolo)}) — clique para abrir o processo"><i class="bi bi-arrow-repeat me-1"></i>Em renovação</span>`
+        ? `<span class="badge badge-purple" style="cursor:pointer" onclick="navigate('processos/detalhe',{id:'${procRenov.id}'})" title="${esc(procRenov.TipoProcesso)} ${String(procRenov.NumeroProtocolo || '').trim() ? `protocolado (N° ${esc(procRenov.NumeroProtocolo)})` : `aberto (${esc(procRenov.Status || '')})`} — clique para abrir o processo"><i class="bi bi-arrow-repeat me-1"></i>Em renovação</span>`
         : `<span class="badge ${s.cls}">${s.cls === 'badge-green' ? 'Válido' : s.txt}</span>`;
     return `<tr${desconsiderada ? ' style="opacity:.6"' : ''}>
       <td><strong>${esc(d.TipoDocumento||'—')}</strong></td>
@@ -3463,7 +3506,7 @@ function filtrarDocsPerfil() {
 function renderPerfilDocumentos(docs, clienteId, cliente, processos = [], armas = []) {
   const armasMap = {};
   (armas || []).forEach(a => { armasMap[String(a.id)] = a; });
-  window._docsPerfil = { docs, clienteId, cliente, emRenov: crafsEmRenovacao(processos, docs), armasMap };
+  window._docsPerfil = { docs, clienteId, cliente, emRenov: docsEmRenovacao(processos, docs), armasMap };
   if (window._docsPerfilSort && String(window._docsPerfilSort.clienteId) !== String(clienteId)) window._docsPerfilSort = null;
   const tipos = [...new Set(docs.map(d => d.TipoDocumento).filter(Boolean))].sort();
   const selSty = 'border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12px';
@@ -4497,6 +4540,7 @@ async function confirmarDesmembrarGuia(processoId) {
       const arma = lista[k];
       const d2 = { ...dados, armaId: arma, acervo: acervoDe(arma), desmembradoDe: String(p.id) };
       delete d2.armaIds;
+      ajustarGuiasRenovadas(d2);
       const novo = { ...p, id: `${Date.now()}${Math.random().toString(36).substr(2, 6)}${i}`,
         ValorProcesso: v.novos[i], DadosEspecificosJSON: JSON.stringify(d2),
         NumeroProtocolo: '', DataProtocoloSistema: null,
@@ -4506,6 +4550,7 @@ async function confirmarDesmembrarGuia(processoId) {
     const ficam = lista.filter((_, k) => !sel.includes(k));
     const dFica = { ...dados, armaId: ficam[0], acervo: acervoDe(ficam[0]) };
     if (ficam.length > 1) dFica.armaIds = ficam; else delete dFica.armaIds;
+    ajustarGuiasRenovadas(dFica);
     itens[idx] = { ...p, ValorProcesso: v.fica, DadosEspecificosJSON: JSON.stringify(dFica),
       HistoricoStatus: JSON.stringify(hist.concat([entrada(`Desmembrado — ${sel.length} arma(s) separada(s) em processo(s) próprio(s)`)])) };
     await App.graph._writeFile(CONFIG.listas.processos, itens.concat(novos));
@@ -7809,6 +7854,19 @@ function _crafVinculadoProcessoHtml(p, docs) {
   </div>`;
 }
 
+// Quadro do processo de Guia de Tráfego: qual(is) guia(s) antiga(s) ele renova
+function _guiasVinculadasProcessoHtml(p, docs) {
+  if (!docs || !docs.length) return '';
+  const aberto = !STATUS_FECHADOS.includes(p.Status);
+  return docs.map(doc => `<div class="guia-renov-vinculada" style="background:#faf5ff;border:1px solid #e9d5ff;border-radius:8px;padding:10px 14px;margin-bottom:16px;font-size:13px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+    <i class="bi bi-arrow-repeat" style="color:#7c3aed;font-size:18px"></i>
+    <span><strong>Renova a guia:</strong> ${esc([doc.ArmaVinculadaDesc, doc.TipoGuia, _destinoGuia(doc)].filter(Boolean).join(' · '))}${doc.NumeroGT ? ` · N° GT ${esc(doc.NumeroGT)}` : ''} · validade ${doc.DataValidade ? fmtDate(normISO(doc.DataValidade)) : '—'}</span>
+    ${p.Status === 'Deferido' ? (doc.Desconsiderada === 'sim' ? '<span class="badge badge-gray">Guia antiga desconsiderada</span>' : '') : aberto ? '<span class="badge badge-purple" title="Ao deferir, a guia antiga é desconsiderada automaticamente"><i class="bi bi-arrow-repeat me-1"></i>Em renovação</span>' : ''}
+    <a style="margin-left:auto;cursor:pointer;color:var(--accent);font-size:12px" onclick="navigate('clientes/perfil',{id:'${p.ClienteId}',tab:'documentos'})">Ver documentos <i class="bi bi-box-arrow-up-right"></i></a>
+  </div>`).join('');
+}
+function _destinoGuia(d) { return d.NomeClubeTiro || [d.CidadeGuia, d.UFGuia].filter(Boolean).join('/'); }
+
 function _avisoNaoTitularProcessoHtml(cliente, checklist) {
   const naoTit1 = cliente.NaoTitularEndereco1 === 'sim';
   const naoTit2 = cliente.NaoTitularEndereco2 === 'sim' && _temSegundoEndereco(cliente);
@@ -7859,6 +7917,13 @@ async function renderProcessoDetalhe(id) {
     } catch (e) {}
   }
 
+  // V6.32: guias antigas que este processo está renovando
+  let _guiasVinculadas = [];
+  const _idsGuiasRenov = processo.TipoProcesso === 'Guia de Tráfego' ? guiasRenovadasDoProcesso(processo, dadosEspRaw) : [];
+  if (_idsGuiasRenov.length) {
+    try { const _docsG = await App.getDocumentos(); _guiasVinculadas = _idsGuiasRenov.map(i => _docsG.find(d => String(d.id) === i)).filter(Boolean); } catch (e) {}
+  }
+
   // Modelo novo (por orçamento): processos vindos de uma demanda mostram o orçamento
   // vinculado + situação de pagamento; processos antigos (sem demandaId) mantêm o quadro "Dados de Pagamento".
   const usaModeloOrcamento = !!processo.demandaId;
@@ -7900,7 +7965,7 @@ async function renderProcessoDetalhe(id) {
         }
         continue;
       }
-      if (k === 'docCrafId' || k === 'docCrafIds') continue;   // vínculo interno com o CRAF
+      if (k === 'docCrafId' || k === 'docCrafIds' || k === 'docGuiaIds') continue;   // vínculo interno com o CRAF / a guia antiga
       if (k === 'armaIds') {
         if (Array.isArray(v) && v.length > 1) dadosEsp[k] = (await Promise.all(v.map(_resolveArma))).join(' · ');
         if (Array.isArray(v) && v.length > 1) window._armasDescDetalhe = await Promise.all(v.map(_resolveArma));
@@ -7989,6 +8054,7 @@ async function renderProcessoDetalhe(id) {
 
     ${_avisoNaoTitularProcessoHtml(_clienteDetalhe, checklist)}
     ${ehRenovacaoCRAF(processo.TipoProcesso) ? _crafVinculadoProcessoHtml(processo, _crafVinculado) : ''}
+    ${_guiasVinculadasProcessoHtml(processo, _guiasVinculadas)}
 
     <div style="display:grid;grid-template-columns:1fr 340px;gap:20px;align-items:start">
       <div>
@@ -8749,6 +8815,11 @@ async function deferirProcesso(id) {
           }
           App.invalidateCache('documentos');
           toast(_armasGuia.length > 1 ? `Processo deferido! Guia de Tráfego adicionada aos documentos do cliente (${_armasGuia.length} armas).` : 'Processo deferido! Guia de Tráfego adicionada aos documentos do cliente.', 'success');
+          // V6.32: renovação — a guia antiga é desconsiderada sozinha
+          try {
+            const nDesc = await desconsiderarGuiasRenovadas(p, dados, _rev);
+            if (nDesc) toast(`${nDesc} guia(s) antiga(s) desconsiderada(s), porque já foi renovada.`, 'info');
+          } catch (e4) { toast('Guia nova criada, mas a antiga não foi desconsiderada: ' + e4.message + '. Desconsidere na aba Documentos do cliente.', 'warning'); }
         } catch(e2) { toast('Deferido, mas não foi possível criar a Guia: ' + e2.message, 'warning'); }
       } else if (ehRenovacaoCRAF(tipo)) {
         // Já existe CRAF dessa arma no perfil? Só atualiza as datas. Senão, cria um novo.
@@ -10171,8 +10242,8 @@ async function reverterPagamentoGRU(id, origem) {
 async function renderValidades() {
   document.getElementById('page-title').textContent = 'Controle de Validades';
   const [clientes, documentos, processosVal] = await Promise.all([App.getClientes(), App.getDocumentos(), App.getProcessos()]);
-  // CRAF com renovação protocolada ("Em renovação"): vencido não aparece aqui
-  const crafEmRenovVal = crafsEmRenovacao(processosVal, documentos);
+  // CRAF com renovação protocolada ou Guia de Tráfego com renovação aberta ("Em renovação"): vencido não aparece aqui
+  const docEmRenovVal = docsEmRenovacao(processosVal, documentos);
 
   // Marcações visuais de "cliente avisado" (controle manual, salvo em arquivo compartilhado)
   let avisados = {};
@@ -10187,9 +10258,10 @@ async function renderValidades() {
     if (semAnaliseVenc.has(String(d.ClienteId))) return;
     if (d.Desconsiderada === 'sim') return;   // guia OU CRAF desconsiderada sai do controle
     const iso = d.DataValidade.split('T')[0];
-    if (d.TipoDocumento === 'CRAF' && crafEmRenovVal[String(d.id)] && (daysBetween(iso) ?? 0) < 0) return;
+    const emRenovVal = docEmRenovVal[String(d.id)];
+    if (emRenovVal && (daysBetween(iso) ?? 0) < 0) return;
     const cli = clientes.find(c => String(c.id) === String(d.ClienteId));
-    const item = { tipo: d.TipoDocumento, cliente: d.ClienteNome || '', data: iso, dias: daysBetween(iso), clienteId: d.ClienteId, celular: cli?.Celular || '', tab: 'documentos', docId: d.id };
+    const item = { tipo: d.TipoDocumento, cliente: d.ClienteNome || '', data: iso, dias: daysBetween(iso), clienteId: d.ClienteId, celular: cli?.Celular || '', tab: 'documentos', docId: d.id, emRenov: emRenovVal ? String(emRenovVal.id) : '' };
     if (d.TipoDocumento === 'Guia de Tráfego') {
       item.eGuia = true;
       item.armaGuia = d.ArmaVinculadaDesc || '';
@@ -10386,7 +10458,7 @@ function filtrarValidades(limpar) {
       <td>${esc(nomeDoc)}</td>
       <td style="font-size:12px;color:var(--text-muted)">${detalhesGuia}</td>
       <td>${fmtDate(item.data)}</td>
-      <td><span class="badge ${c.bg}">${label}</span></td>
+      <td><span class="badge ${c.bg}">${label}</span>${item.emRenov ? ` <span class="badge badge-purple" style="cursor:pointer" title="Já existe um processo de renovação — clique para abrir" onclick="navigate('processos/detalhe',{id:'${item.emRenov}'})"><i class="bi bi-arrow-repeat me-1"></i>Em renovação</span>` : ''}</td>
       <td style="white-space:nowrap">${btnWa} ${btnAcao}</td>
     </tr>`;
   }).join('');
@@ -11060,6 +11132,9 @@ async function renderPagamentosGRU(aba) {
   // Soma o valor real das GRUs pendentes (transferência R$ 88, guia R$ 20 — ver taxaGRUProcesso)
   const taxaProcesso = p => taxaGRUProcesso(p);
   const taxaTotal = gruPendentes.reduce((s, p) => s + taxaProcesso(p), 0);
+  // V6.32: taxas marcadas para simular o pagamento (não grava nada). Sai da conta o que já foi pago.
+  window._gruSimTaxas = Object.fromEntries(gruPendentes.map(p => [String(p.id), taxaProcesso(p)]));
+  window._gruSimSel = new Set([...(window._gruSimSel || [])].filter(id => id in window._gruSimTaxas));
 
   el.innerHTML = `${abas}
     <div class="card" style="margin-bottom:16px;padding:16px;display:flex;gap:32px;flex-wrap:wrap">
@@ -11070,6 +11145,14 @@ async function renderPagamentosGRU(aba) {
       <div>
         <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px">Valor Total das Taxas</div>
         <div style="font-size:22px;font-weight:700;color:#16a34a">${fmtMoeda(taxaTotal)}</div>
+      </div>
+      <div style="border-left:1px solid var(--border);padding-left:32px">
+        <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px" title="Só uma simulação: marcar não registra o pagamento">Taxas selecionadas (simulação)</div>
+        <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap">
+          <span id="gru-sim-valor" style="font-size:22px;font-weight:700;color:#2563eb"></span>
+          <span id="gru-sim-qtd" style="font-size:12px;color:var(--text-muted)"></span>
+          <button type="button" id="gru-sim-limpar" class="btn btn-ghost btn-sm" style="padding:2px 8px;font-size:12px" onclick="limparSimulacaoGRU()"><i class="bi bi-x-circle me-1"></i>Limpar</button>
+        </div>
       </div>
     </div>
     <div class="card">
@@ -11090,7 +11173,8 @@ async function renderPagamentosGRU(aba) {
           </div>
           <div style="padding-left:12px;border-left:3px solid var(--border);margin-top:6px">
             ${g.processos.map(p => `<div style="padding:5px 0;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:10px">
-              <div>
+              <input type="checkbox" class="gru-sim-chk" value="${esc(String(p.id))}" ${window._gruSimSel.has(String(p.id)) ? 'checked' : ''} onchange="marcarSimulacaoGRU(this)" title="Somar esta taxa na simulação (não registra o pagamento)" style="cursor:pointer;width:16px;height:16px;flex-shrink:0;margin:0" />
+              <div style="flex:1;min-width:0">
                 <a style="cursor:pointer;color:var(--accent)" onclick="navigate('processos/detalhe',{id:'${p.id}'})">${esc(p.TipoProcesso||'—')}</a>
                 ${(() => {
                   const armasCraf = armasCrafRenovacaoGRUHtml(p, docsGru, armasGru);
@@ -11120,6 +11204,26 @@ async function renderPagamentosGRU(aba) {
         </div>`).join('')}
       </div>
     </div>`;
+  _gruSimAtualizar();
+}
+
+// V6.32: simulação do pagamento das taxas — soma as marcadas e mostra no card de topo
+function marcarSimulacaoGRU(chk) {
+  const sel = window._gruSimSel || (window._gruSimSel = new Set());
+  if (chk.checked) sel.add(String(chk.value)); else sel.delete(String(chk.value));
+  _gruSimAtualizar();
+}
+function limparSimulacaoGRU() {
+  window._gruSimSel = new Set();
+  document.querySelectorAll('.gru-sim-chk').forEach(c => { c.checked = false; });
+  _gruSimAtualizar();
+}
+function _gruSimAtualizar() {
+  const sel = [...(window._gruSimSel || [])], taxas = window._gruSimTaxas || {};
+  const v = document.getElementById('gru-sim-valor'), q = document.getElementById('gru-sim-qtd'), b = document.getElementById('gru-sim-limpar');
+  if (v) v.textContent = fmtMoeda(sel.reduce((t, id) => t + (Number(taxas[id]) || 0), 0));
+  if (q) q.textContent = sel.length ? `${sel.length} taxa(s) marcada(s)` : 'marque as taxas na lista';
+  if (b) b.style.display = sel.length ? '' : 'none';
 }
 
 // Registra o pagamento da GRU de um processo com a data de HOJE (a partir da página de GRU)
@@ -15552,14 +15656,14 @@ function _validadesDoCliente(cliente, armas, docs, processos) {
   const add = (tipo, desc, data, extra) => itens.push({ tipo, desc: desc || '', data: data ? normISO(data) : '', extra: extra || '' });
   add('CR', cliente.NumeroCR ? `Nº ${cliente.NumeroCR}` : '', cliente.DataValidadeCR);
   const armaMap = {}; armas.forEach(a => { armaMap[String(a.id)] = a; });
-  const emRenov = crafsEmRenovacao(processos, docs);
+  const emRenov = docsEmRenovacao(processos, docs);
   docs.filter(d => String(d.ClienteId) === String(cliente.id) && d.Desconsiderada !== 'sim').forEach(d => {
     const a = armaMap[String(d.ArmaVinculadaId)] || null;
     const descArma = a ? [a.Especie, a.Marca, a.Modelo].filter(Boolean).join(' ') : (d.ArmaVinculadaDesc || '');
     if (d.TipoDocumento === 'CRAF') add('CRAF', descArma, d.DataValidade, emRenov[String(d.id)] ? 'Em renovação' : '');
     else if (d.TipoDocumento === 'Guia de Tráfego') {
       const loc = TIPOS_GUIA_CIDADE.includes(d.TipoGuia) ? [d.CidadeGuia, d.UFGuia].filter(Boolean).join('/') : (d.NomeClubeTiro || '');
-      add('Guia de Tráfego', [d.TipoGuia, descArma, loc].filter(Boolean).join(' · '), d.DataValidade);
+      add('Guia de Tráfego', [d.TipoGuia, descArma, loc].filter(Boolean).join(' · '), d.DataValidade, emRenov[String(d.id)] ? 'Em renovação' : '');
     }
   });
   if (cliente.NaoRenovarCTF !== 'sim' && (cliente.DataValidadeCTF || (cliente.Categoria || '').includes('Caçador'))) add('CTF', '', cliente.DataValidadeCTF);
@@ -16696,7 +16800,7 @@ async function salvarProcessoEdicao(e, id) {
   // Preserva campos de automação/vínculo que NÃO estão no formulário (senão o extra some).
   // Ex.: guias de tráfego automáticas guardam "extraSourceId" — sem ele a comissão nunca entra.
   const _origDados = window._processoEditDadosOrig || {};
-  ['geradoAutomatico','processoPaiId','extraSourceId','extraViaGuias','valorAtrelado','tipoAtrelado','atreladoId','cnpjFornecedor','cnpjVendedor','armaIds','acervo','docCrafIds','docCrafId','desmembradoDe'].forEach(k => {
+  ['geradoAutomatico','processoPaiId','extraSourceId','extraViaGuias','valorAtrelado','tipoAtrelado','atreladoId','cnpjFornecedor','cnpjVendedor','armaIds','acervo','docCrafIds','docCrafId','docGuiaIds','desmembradoDe'].forEach(k => {
     if (_origDados[k] !== undefined && dadosEsp[k] === undefined) dadosEsp[k] = _origDados[k];
   });
   // Renovação de CRAF com várias armas: lista editada (sempre fica ao menos uma)
@@ -16709,6 +16813,7 @@ async function salvarProcessoEdicao(e, id) {
       dadosEsp.docCrafIds = Object.fromEntries(Object.entries(dadosEsp.docCrafIds).filter(([k]) => ids.has(String(k))));
     }
   }
+  ajustarGuiasRenovadas(dadosEsp);   // trocou/tirou a arma: a guia antiga dela deixa de estar em renovação
   const _tipoEd = (window._processoEditTipo || '');
   const _erroCompEd = erroCompradorTransferencia(_tipoEd, dadosEsp);
   if (_erroCompEd) { toast(_erroCompEd, 'error'); return; }
@@ -16897,7 +17002,7 @@ async function verDetalhesOrcamento(orcId) {
     const subUnit = it => Number(it.subtotal != null ? it.subtotal : ((it.qtd || 1) * (it.valor || 0))) || 0;
     const subtotal = itens.reduce((s, it) => s + subUnit(it), 0);
     const itensHtml = itens.map(it => `<tr>
-      <td style="padding:4px 6px">${esc(it.tipo || '—')}${it.obs ? `<div style="font-size:11px;color:var(--text-muted)">${esc(it.obs)}</div>` : ''}</td>
+      <td style="padding:4px 6px">${esc(it.tipo || '—')}${it.obs ? `<div style="font-size:11px;color:var(--text-muted)">${esc(it.obs)}</div>` : ''}${resumoRenovacaoHtml(it, orc.clienteId)}</td>
       <td style="padding:4px 6px;text-align:center">${it.qtd || 1}x</td>
       <td style="padding:4px 6px;text-align:right">${fmtMoeda(it.valor || 0)}</td>
       <td style="padding:4px 6px;text-align:right;font-weight:600">${fmtMoeda(subUnit(it))}</td>
@@ -18145,6 +18250,10 @@ async function renderOrcamentoForm(clienteId = null, orcId = null) {
     window._orcamentoEditando = null;
   }
 
+  // V6.32: documentos escolhidos para renovar { tipo do serviço: [ids] }
+  window._orcRenov = {};
+  window._orcRenovCliente = String(clienteId || '');
+
   // Estado do crédito em haver para este orçamento
   window._orcCreditoDisponivel   = 0;                                  // saldo disponível p/ este orçamento
   window._orcCreditoAplicadoAntigo = Number(orcExistente?.creditoHaver) || 0; // crédito já usado por este orçamento (edição)
@@ -18199,11 +18308,13 @@ async function renderOrcamentoForm(clienteId = null, orcId = null) {
                          <input type="number" id="orc-valor-${i}" value="${valor}" step="0.01" min="0" title="Valor unitário (padrão: ${fmtMoeda(valor)}) — alterar aqui vale só para este orçamento" style="width:90px;font-size:12px" oninput="atualizarOrcamento()" />
                          <span style="font-size:11px;color:var(--text-muted)">/ un.${TIPOS_ADICIONAL_METADE.includes(tipo) ? ' · do 2º em diante, metade' : ''}</span>`
                     }
+                    ${docRenovacaoDoTipo(tipo) ? `<button type="button" id="orc-renov-btn-${i}" class="btn btn-outline btn-sm" onclick="abrirRenovacaoOrc(${i})" title="Escolher os documentos do cliente que serão renovados"><i class="bi bi-arrow-repeat me-1"></i>Renovação de ${rotuloDocsRenov(tipo, 2)}</button>` : ''}
                   </div>
                   <span id="orc-sub-${i}" style="font-weight:600;font-size:13px;min-width:90px;text-align:right;color:var(--accent)"></span>
                 </div>
                 <div id="orc-obs-wrap-${i}" style="display:none;margin-top:8px">
                   <input type="text" id="orc-obs-${i}" placeholder="Observação sobre este serviço (arma, dados específicos...)" style="width:100%;font-size:12px" />
+                  <div id="orc-renov-desc-${i}"></div>
                 </div>
               </div>`;
             }).join('')}
@@ -18286,6 +18397,7 @@ async function renderOrcamentoForm(clienteId = null, orcId = null) {
       if (chk) { chk.checked = true; onOrcItemChange(idx); }
       const qty = document.getElementById(`orc-qty-${idx}`);
       if (qty) { qty.value = item.qtd; atualizarOrcamento(); }
+      if (Array.isArray(item.renovDocs) && item.renovDocs.length) window._orcRenov[item.tipo] = item.renovDocs.map(String);
       if (item.valor != null) {
         const valorEl = document.getElementById(`orc-valor-${idx}`);
         if (valorEl) valorEl.value = item.valor;
@@ -18370,6 +18482,8 @@ async function _orcCarregarCredito(clienteId) {
 
 async function onOrcClienteChange(value) {
   const clienteId = (value || '').split('|')[0];
+  // Trocou de cliente: os documentos escolhidos para renovar eram do outro
+  if (String(clienteId) !== String(window._orcRenovCliente || '')) { window._orcRenov = {}; window._orcRenovCliente = String(clienteId); _orcRenovAjustar(); }
   _orcCarregarCredito(clienteId);
   const encPanel = document.getElementById('orc-endereco-panel');
   const panel = document.getElementById('orc-armas-panel');
@@ -18492,6 +18606,7 @@ function atualizarOrcamento() {
 
   let total = 0;
   const linhas = [];
+  _orcRenovAjustar();
 
   TIPOS_PROCESSO.forEach((tipo, i) => {
     const chk = document.getElementById(`orc-chk-${i}`);
@@ -18803,7 +18918,8 @@ async function salvarOrcamento(opts) {
     const subtotal = subtotalOrcItem(tipo, qtd, valor);
     total += subtotal;
     const obs = (document.getElementById(`orc-obs-${i}`)?.value || '').trim();
-    linhas.push({ tipo, qtd, valor, subtotal, ...(obs ? { obs } : {}) });
+    const renovDocs = ((window._orcRenov || {})[tipo] || []).slice(0, qtd);
+    linhas.push({ tipo, qtd, valor, subtotal, ...(obs ? { obs } : {}), ...(renovDocs.length ? { renovDocs } : {}) });
   });
   if (!linhas.length) { toast('Selecione ao menos um serviço.', 'warning'); return false; }
   const desconto = Math.max(0, parseFloat(document.getElementById('orc-desconto')?.value) || 0);
@@ -19038,6 +19154,7 @@ async function verInfoOrcamento(orcId) {
       <div style="display:flex;justify-content:space-between;gap:10px"><span style="font-weight:600;font-size:13px">${nome}</span><span style="font-size:13px">${val}</span></div>
       ${i.obs ? `<div style="font-size:12px;color:#374151;margin-top:3px"><i class="bi bi-chat-left-text me-1" style="color:var(--accent)"></i>${esc(i.obs)}</div>`
               : `<div style="font-size:11px;color:var(--text-muted);margin-top:2px;font-style:italic">Sem observação</div>`}
+      ${resumoRenovacaoHtml(i, orc.clienteId)}
     </div>`;
   }).join('') || `<div style="font-size:13px;color:var(--text-muted)">Nenhum serviço.</div>`;
 
@@ -19825,7 +19942,7 @@ async function renderControleDemandas() {
         const valorHtml = temDesc
           ? `<span style="text-decoration:line-through;color:var(--text-muted)">${fmtMoeda(item.valor||0)}</span> ${fmtMoeda(valorComDesc)}`
           : fmtMoeda(item.valor||0);
-        return `<div style="font-size:12px;margin-bottom:2px;display:flex;align-items:center;gap:2px">${item.qtd>1?item.qtd+'× ':''}${esc(item.tipo)} <span style="color:${criados>=item.qtd?'var(--success)':'var(--text-muted)'}">(${criados}/${item.qtd})</span> <span style="color:var(--text-muted)">· ${valorHtml}</span>${obsBtn}</div>`;
+        return `<div style="font-size:12px;margin-bottom:2px;display:flex;align-items:center;gap:2px">${item.qtd>1?item.qtd+'× ':''}${esc(item.tipo)} <span style="color:${criados>=item.qtd?'var(--success)':'var(--text-muted)'}">(${criados}/${item.qtd})</span> <span style="color:var(--text-muted)">· ${valorHtml}</span>${obsBtn}</div>${resumoRenovacaoHtml(item, d.clienteId)}`;
       }).join('');
 
       const delegarOpts = d.status !== 'Concluída'
@@ -20036,7 +20153,8 @@ function textoValoresDemanda(v) {
 }
 // Divide os itens: "mover" = [{ idx, qtd }]. As unidades movidas são as ÚLTIMAS posições do item
 // (as primeiras ficam na demanda original, onde estão os processos já abertos).
-function dividirItensDemanda(itens, mover) {
+// V6.32: "docsUsados" = documentos de renovação que já viraram processo — ficam na demanda original.
+function dividirItensDemanda(itens, mover, docsUsados) {
   const orig = (itens || []).map(it => ({ ...it }));
   const novos = [];
   (mover || []).forEach(({ idx, qtd }) => {
@@ -20046,6 +20164,12 @@ function dividirItensDemanda(itens, mover) {
     const q = Number(it.qtd) || 0;
     const pos0 = Number(it.posInicial) || 0;
     const novo = { ...it, qtd: n, posInicial: pos0 + q - n, subtotal: _brutoUnidades(it.tipo, it.valor, pos0 + q - n, n) };
+    if (Array.isArray(it.renovDocs)) {
+      const usados = docsUsados || new Set();
+      const ord = it.renovDocs.filter(x => usados.has(String(x))).concat(it.renovDocs.filter(x => !usados.has(String(x))));
+      novo.renovDocs = ord.slice(q - n);
+      it.renovDocs = ord.slice(0, q - n);
+    }
     novos.push(novo);
     it.qtd = q - n;
     it.subtotal = _brutoUnidades(it.tipo, it.valor, pos0, q - n);
@@ -20162,7 +20286,7 @@ async function confirmarDesmembrarDemanda() {
       const u = unid[e.idx];
       if (!u || u.item.tipo !== (ctx.d.itens[e.idx] || {}).tipo || e.qtd > u.restantes) throw new Error('A demanda mudou enquanto a janela estava aberta. Feche e abra de novo.');
     }
-    const { restantes, novos } = dividirItensDemanda(d.itens, escolhas);
+    const { restantes, novos } = dividirItensDemanda(d.itens, escolhas, docsUsadosDemanda(d, processos));
     if (!novos.length) throw new Error('Nada para desmembrar.');
     if (!restantes.length) throw new Error('A demanda original não pode ficar vazia.');
     const orcRaw = await App.graph._readFile('orcamentos').catch(() => []);
@@ -20326,7 +20450,8 @@ async function renderMinhasDemandas() {
         const eCraf = ehRenovacaoCRAF(item.tipo);
         // Tipos que ganham criação em cascata quando há mais de um a abrir
         const eCascataTipo = ['Guia de Tráfego', 'Segunda via de CRAF'].includes(item.tipo) || eCraf;
-        const usaCascata = eCascataTipo && restantes > 1 && d.status === 'Aberta';
+        // V6.32: com renovação escolhida no orçamento, abre pela cascata mesmo com 1 só (já vem preenchido)
+        const usaCascata = eCascataTipo && d.status === 'Aberta' && (restantes > 1 || (restantes > 0 && docsRenovPendentes(item, d, processos).length > 0));
         // Valor do próximo processo (CRAF: 1º = R$450, demais = R$300)
         const valUnitProx = valorOrcPosicao(item.tipo, (Number(item.posInicial) || 0) + criados, item.valor || 0);
         const valorTxt = textoRegraValorOrc(item.tipo, item.valor || 0);
@@ -20339,6 +20464,7 @@ async function renderMinhasDemandas() {
               ${(item.renovados || []).length ? `<div class="demanda-renovados" style="font-size:11.5px;color:#166534">${item.renovados.map(r => `<i class="bi bi-check2 me-1"></i>Renovado em ${fmtDate(r.data)}${r.usuario ? ' por ' + esc(r.usuario) : ''}${r.propriedade ? ' · ' + esc(r.propriedade) : ''}${r.validade ? ' · vence ' + fmtDate(r.validade) : ''}`).join('<br>')}</div>` : ''}
               ${concluido ? '<span class="badge badge-green" style="margin-left:6px">Concluído</span>' : ''}
             </div>
+            ${resumoRenovacaoHtml(item, d.clienteId)}
           </div>
           ${!concluido && d.status === 'Aberta' && TIPOS_SEM_PROCESSO_DEMANDA.includes(item.tipo)
             ? `<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn btn-outline btn-sm" onclick="navigate('clientes/perfil',{id:'${escJs(String(d.clienteId))}',tab:'ibama'})" title="A renovação do SIMAF é feita na página do cliente (aba IBAMA)"><i class="bi bi-person me-1"></i>Ir ao cliente</button><button class="btn btn-primary btn-sm btn-simaf-renovado" onclick="informarRenovacaoDemanda('${escJs(String(d.id))}',${itemIdx})"><i class="bi bi-check2-circle me-1"></i>SIMAF renovado</button></div>`
@@ -20395,6 +20521,259 @@ async function renderMinhasDemandas() {
 }
 
 // ============================================================
+// V6.32: RENOVAÇÃO DE GTs E CRAFs ESCOLHIDA NO ORÇAMENTO
+// O item do orçamento (e depois o da demanda) guarda "renovDocs": ids dos documentos a renovar.
+// Ao abrir os processos pela demanda, os campos já vêm preenchidos com os dados deles.
+// ============================================================
+function docRenovacaoDoTipo(tipo) { return tipo === 'Guia de Tráfego' ? 'Guia de Tráfego' : (ehRenovacaoCRAF(tipo) ? 'CRAF' : ''); }
+function rotuloDocsRenov(tipo, n) { return (docRenovacaoDoTipo(tipo) === 'CRAF' ? 'CRAF' : 'GT') + (n === 1 ? '' : 's'); }
+function textoQtdRenov(tipo, n) {
+  const fim = docRenovacaoDoTipo(tipo) === 'CRAF' ? 'renovado' : 'renovada';
+  return `${n} ${rotuloDocsRenov(tipo, n)} ${n === 1 ? 'será ' + fim : 'serão ' + fim + 's'}`;
+}
+// "2 GTs serão renovadas" (clicável: abre a lista dos documentos)
+function resumoRenovacaoHtml(item, clienteId) {
+  const ids = (item && Array.isArray(item.renovDocs)) ? item.renovDocs : [];
+  if (!ids.length || !docRenovacaoDoTipo(item.tipo)) return '';
+  return `<div style="margin-top:4px"><a class="link-renov" style="cursor:pointer;font-size:12px;font-weight:600;color:#7c3aed" onclick="verDocsRenovacao('${escJs(ids.join(','))}','${escJs(item.tipo)}','${escJs(String(clienteId || ''))}')" title="Clique para ver os documentos"><i class="bi bi-arrow-repeat me-1"></i>${textoQtdRenov(item.tipo, ids.length)} <i class="bi bi-eye ms-1"></i></a></div>`;
+}
+// Ids de documentos já ligados a processos (guia antiga ou CRAF)
+function docsLigadosProcessos(processos) {
+  const usados = new Set();
+  (processos || []).forEach(p => {
+    const dd = _dadosEspProc(p);
+    [dd.docGuiaIds, dd.docCrafIds].forEach(m => { if (m && typeof m === 'object') Object.values(m).forEach(v => v && usados.add(String(v))); });
+    if (dd.docCrafId) usados.add(String(dd.docCrafId));
+  });
+  return usados;
+}
+function docsUsadosDemanda(d, processos) { return docsLigadosProcessos((processos || []).filter(p => p.demandaId && String(p.demandaId) === String(d && d.id))); }
+// Documentos escolhidos no orçamento que ainda não viraram processo nesta demanda
+function docsRenovPendentes(item, d, processos) {
+  if (!item || !Array.isArray(item.renovDocs) || !item.renovDocs.length) return [];
+  const usados = docsUsadosDemanda(d, processos);
+  return item.renovDocs.map(String).filter(id => !usados.has(id));
+}
+
+// Mantém a escolha coerente com o formulário: serviço desmarcado limpa; nunca mais documentos que a quantidade
+function _orcRenovAjustar() {
+  const sel = window._orcRenov || (window._orcRenov = {});
+  TIPOS_PROCESSO.forEach((tipo, i) => {
+    if (!docRenovacaoDoTipo(tipo)) return;
+    if (!document.getElementById(`orc-chk-${i}`)?.checked) delete sel[tipo];
+    const qtd = parseInt(document.getElementById(`orc-qty-${i}`)?.value || '1');
+    if ((sel[tipo] || []).length > qtd) {
+      const saem = sel[tipo].length - qtd;
+      sel[tipo] = sel[tipo].slice(0, qtd);
+      toast(`A quantidade diminuiu: ${saem} documento(s) saíram da renovação. Confira em "Renovação de ${rotuloDocsRenov(tipo, 2)}".`, 'warning');
+    }
+    const box = document.getElementById(`orc-renov-desc-${i}`);
+    if (box) box.innerHTML = resumoRenovacaoHtml({ tipo, renovDocs: sel[tipo] || [] }, window._orcRenovCliente);
+  });
+}
+
+// Linha com as informações de um documento (GT ou CRAF)
+function _docRenovInfoHtml(d, armasMap, procAberto) {
+  const a = armasMap[String(d.ArmaVinculadaId)] || null;
+  const arma = a ? [a.Especie, a.Marca, a.Modelo].filter(Boolean).join(' ') + (a.Calibre ? ` · ${a.Calibre}` : '') + (a.NumeroSerie ? ` (${a.NumeroSerie})` : '') : (d.ArmaVinculadaDesc || 'Arma não informada');
+  const acervo = a && a.AtividadeCadastrada ? `<span class="badge badge-gray" style="font-size:10px">${esc(a.AtividadeCadastrada)}</span>` : '';
+  const iso = d.DataValidade ? normISO(d.DataValidade) : '';
+  const dias = iso ? daysBetween(iso) : null;
+  const st = validadeStatus(iso);
+  const txt = dias === null ? 'Sem validade' : dias < 0 ? `Vencido há ${-dias}d` : dias === 0 ? 'Vence hoje' : dias <= CONFIG.diasAlertaVencimento ? `Vence em ${dias}d` : 'Válido';
+  const ehGuia = d.TipoDocumento === 'Guia de Tráfego';
+  const linha2 = ehGuia ? [_destinoGuia(d), d.EnderecoGuia ? 'Origem: ' + d.EnderecoGuia : '', d.NumeroGT ? 'N° GT ' + d.NumeroGT : ''].filter(Boolean).join(' · ') : '';
+  return `<div style="flex:1;min-width:0">
+      <div style="font-size:13px;font-weight:600">${esc(arma)} ${ehGuia && d.TipoGuia ? `<span class="badge badge-blue" style="font-size:10px">${esc(d.TipoGuia)}</span>` : ''} ${acervo}</div>
+      ${linha2 ? `<div style="font-size:12px;color:var(--text-muted)">${esc(linha2)}</div>` : ''}
+      <div style="font-size:12px;color:var(--text-muted)">Emissão: ${d.DataEmissao ? fmtDate(normISO(d.DataEmissao)) : '—'} · Validade: <strong>${iso ? fmtDate(iso) : '—'}</strong></div>
+    </div>
+    <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0">
+      <span class="badge ${st.cls}">${txt}</span>
+      ${d.Desconsiderada === 'sim' ? '<span class="badge badge-gray">Desconsiderada</span>' : ''}
+      ${procAberto ? `<span class="badge badge-purple" title="${esc(procAberto.TipoProcesso)} — ${esc(procAberto.Status || '')}"><i class="bi bi-arrow-repeat me-1"></i>Em renovação</span>` : ''}
+    </div>`;
+}
+function _ordenarDocsRenov(docs) {
+  return docs.slice().sort((x, y) => ((x.Desconsiderada === 'sim') - (y.Desconsiderada === 'sim'))
+    || normISO(x.DataValidade || '9999-12-31').localeCompare(normISO(y.DataValidade || '9999-12-31')));
+}
+// Documentos do cliente para a janela, com o processo de renovação já aberto de cada um (se houver)
+async function _dadosRenovacao(clienteId, tipoDoc) {
+  const [docsTodos, armas, processos] = await Promise.all([App.getDocumentos(), App.getArmas(), App.getProcessos()]);
+  const docs = docsTodos.filter(d => d.TipoDocumento === tipoDoc && String(d.ClienteId) === String(clienteId));
+  const armasMap = Object.fromEntries(armas.filter(a => String(a.ClienteId) === String(clienteId)).map(a => [String(a.id), a]));
+  let abertos = guiasEmRenovacao(processos);
+  if (tipoDoc === 'CRAF') {   // aqui conta também o processo ainda sem protocolo (para não renovar duas vezes)
+    abertos = {};
+    processos.filter(p => String(p.ClienteId) === String(clienteId) && processoRenovCRAFAberto(p)).forEach(p =>
+      armasDoProcesso(p).forEach(a => { const dc = crafDoProcessoRenovacao(p, null, docs, a); if (dc) abertos[String(dc.id)] = p; }));
+  }
+  return { docs, armasMap, abertos };
+}
+function _modalRenov(id, html) {
+  document.getElementById(id)?.remove();
+  const m = document.createElement('div');
+  m.id = id;
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10001;display:flex;align-items:center;justify-content:center;padding:16px';
+  m.innerHTML = `<div style="background:#fff;border-radius:12px;padding:22px;max-width:680px;width:100%;max-height:88vh;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.25)">${html}</div>`;
+  m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+  document.body.appendChild(m);
+  return m;
+}
+
+// Janela "Renovação de GTs" / "Renovação de CRAFs" do Novo Orçamento
+async function abrirRenovacaoOrc(i) {
+  const tipo = TIPOS_PROCESSO[i], tipoDoc = docRenovacaoDoTipo(tipo);
+  const clienteId = (document.getElementById('orc-cliente-sel')?.value || '').split('|')[0];
+  if (!clienteId) { toast('Selecione o cliente primeiro.', 'warning'); return; }
+  showLoading();
+  try {
+    const dadosR = await _dadosRenovacao(clienteId, tipoDoc);
+    const existe = new Set(dadosR.docs.map(d => String(d.id)));
+    const max = parseInt(document.getElementById(`orc-qty-${i}`)?.value || '1');
+    const sel = new Set(((window._orcRenov || {})[tipo] || []).filter(id => existe.has(String(id))));
+    window._renovCtx = { i, tipo, tipoDoc, max, sel, ...dadosR };
+    _modalRenov('modal-renov-orc', `
+      <h3 style="margin:0 0 4px;font-size:16px"><i class="bi bi-arrow-repeat me-2" style="color:#7c3aed"></i>Renovação de ${rotuloDocsRenov(tipo, 2)}</h3>
+      <p style="font-size:12.5px;color:var(--text-muted);margin:0 0 10px">Clique nos documentos que o cliente vai renovar. Quantidade no orçamento: <strong>${max}x ${esc(tipo)}</strong> — dá para escolher até ${max}.</p>
+      <div id="renov-lista" style="overflow-y:auto;flex:1;min-height:60px"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;flex-wrap:wrap">
+        <span id="renov-cont" style="font-size:13px;font-weight:600;color:#7c3aed"></span>
+        <span style="display:flex;gap:8px"><button class="btn btn-outline btn-sm" onclick="document.getElementById('modal-renov-orc').remove()">Cancelar</button>
+        <button class="btn btn-primary btn-sm" id="renov-ok" onclick="confirmarRenovacaoOrc()"><i class="bi bi-check-lg me-1"></i>Confirmar</button></span>
+      </div>`);
+    _renovListaRender();
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
+}
+function _renovListaRender() {
+  const c = window._renovCtx, box = document.getElementById('renov-lista');
+  if (!c || !box) return;
+  box.innerHTML = c.docs.length ? _ordenarDocsRenov(c.docs).map(d => {
+    const id = String(d.id), marcado = c.sel.has(id), proc = c.abertos[id];
+    const travado = proc && !marcado;
+    return `<div class="renov-doc" data-doc="${esc(id)}" onclick="alternarDocRenov('${escJs(id)}')" style="display:flex;gap:12px;align-items:center;padding:10px 12px;border:1px solid ${marcado ? '#7c3aed' : 'var(--border)'};background:${marcado ? '#faf5ff' : '#fff'};border-radius:8px;margin-bottom:6px;cursor:${travado ? 'not-allowed' : 'pointer'};${travado || (d.Desconsiderada === 'sim' && !marcado) ? 'opacity:.6' : ''}">
+      <input type="checkbox" ${marcado ? 'checked' : ''} ${travado ? 'disabled' : ''} style="pointer-events:none;width:16px;height:16px;margin:0;flex-shrink:0" />
+      ${_docRenovInfoHtml(d, c.armasMap, proc)}</div>`;
+  }).join('') : `<div class="empty-state" style="padding:24px"><i class="bi bi-file-earmark-x"></i><p>Este cliente não tem ${c.tipoDoc} na aba Documentos.</p></div>`;
+  const cont = document.getElementById('renov-cont');
+  if (cont) cont.textContent = `${c.sel.size} de ${c.max} selecionado(s)`;
+}
+function alternarDocRenov(id) {
+  const c = window._renovCtx; if (!c) return;
+  if (c.sel.has(id)) { c.sel.delete(id); _renovListaRender(); return; }
+  const proc = c.abertos[id];
+  if (proc) { toast(`Este documento já está em renovação (${proc.TipoProcesso} — ${proc.Status || ''}).`, 'warning'); return; }
+  if (c.sel.size >= c.max) { toast(`O orçamento tem ${c.max}x ${c.tipo}. Para renovar mais documentos, aumente a quantidade.`, 'warning'); return; }
+  if (c.tipoDoc === 'CRAF') {   // cada arma só entra uma vez na renovação de CRAF
+    const arma = d => String((c.docs.find(x => String(x.id) === d) || {}).ArmaVinculadaId || '');
+    if (arma(id) && [...c.sel].some(o => arma(o) === arma(id))) { toast('Já foi escolhido um CRAF desta mesma arma.', 'warning'); return; }
+  }
+  c.sel.add(id);
+  _renovListaRender();
+}
+function confirmarRenovacaoOrc() {
+  const c = window._renovCtx; if (!c) return;
+  window._orcRenov = window._orcRenov || {};
+  if (c.sel.size) window._orcRenov[c.tipo] = [...c.sel]; else delete window._orcRenov[c.tipo];
+  document.getElementById('modal-renov-orc')?.remove();
+  _orcRenovAjustar();
+}
+// Só visualizar os documentos que serão renovados
+async function verDocsRenovacao(idsTxt, tipo, clienteId) {
+  const ids = String(idsTxt || '').split(',').filter(Boolean);
+  showLoading();
+  try {
+    const { docs, armasMap, abertos } = await _dadosRenovacao(clienteId, docRenovacaoDoTipo(tipo));
+    const lista = _ordenarDocsRenov(docs.filter(d => ids.includes(String(d.id))));
+    const faltam = ids.length - lista.length;
+    _modalRenov('modal-renov-ver', `
+      <h3 style="margin:0 0 10px;font-size:16px"><i class="bi bi-arrow-repeat me-2" style="color:#7c3aed"></i>${textoQtdRenov(tipo, ids.length)}</h3>
+      <div style="overflow-y:auto;flex:1">${lista.map(d => `<div class="renov-ver" style="display:flex;gap:12px;align-items:center;padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px">${_docRenovInfoHtml(d, armasMap, abertos[String(d.id)])}</div>`).join('')}
+      ${faltam > 0 ? `<div style="font-size:12.5px;color:#b45309"><i class="bi bi-exclamation-triangle me-1"></i>${faltam} documento(s) não existe(m) mais na aba Documentos do cliente.</div>` : ''}</div>
+      <div style="text-align:right;margin-top:14px"><button class="btn btn-outline btn-sm" onclick="document.getElementById('modal-renov-ver').remove()">Fechar</button></div>`);
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
+}
+
+// ---- Preenchimento automático ao abrir os processos pela demanda ----
+// Preenche a linha "r" com os dados do documento antigo. O N° da GT não é copiado (é gerado para cada guia).
+function _cascPreencherRenov(r, doc, eGuia) {
+  const el = id => document.getElementById(`casc-${id}-${r}`);
+  const selArma = el('arma');
+  const opt = (selArma && doc.ArmaVinculadaId) ? [...selArma.options].find(o => o.value.split('|')[0] === String(doc.ArmaVinculadaId)) : null;
+  if (opt) { selArma.value = opt.value; onCascArma(r, opt.value); }
+  if (!eGuia) return;
+  const selTipo = el('guia');
+  if (selTipo && doc.TipoGuia && [...selTipo.options].some(o => o.value === doc.TipoGuia)) { selTipo.value = doc.TipoGuia; onCascGuiaTipo(r, doc.TipoGuia); }
+  const seVazio = (id, v) => { const e = el(id); if (e && v && !e.value) e.value = v; };
+  seVazio('cidade', doc.CidadeGuia);
+  seVazio('uf', doc.UFGuia);
+  // Clube cadastrado (pelo CR ou pelo nome): usa o cadastro; o que faltar vem da guia antiga
+  const dig = v => String(v || '').replace(/\D/g, '');
+  const clubes = window._clubesCadastrados || [];
+  const cl = (dig(doc.CRClubeTiro) && clubes.find(c => dig(c.CertificadoRegistro) === dig(doc.CRClubeTiro)))
+    || (doc.NomeClubeTiro && clubes.find(c => _vipNorm(c.Title) === _vipNorm(doc.NomeClubeTiro)));
+  if (cl) { if (el('clubesel')) el('clubesel').value = String(cl.id); preencherClubeCasc(r, cl.id); }
+  const pt = partesEnderecoClube(doc.EnderecoClubeTiro);
+  seVazio('nomeClube', doc.NomeClubeTiro);
+  seVazio('crClube', doc.CRClubeTiro);
+  seVazio('enderecoClube', pt.endereco);
+  seVazio('cepClube', pt.cep);
+  seVazio('cidadeClube', pt.cidade);
+  // Endereço de origem: a guia guarda "1° Endereço"/"2° Endereço" ou o endereço por extenso
+  const selEnd = el('endOrigem'), end = _vipNorm(doc.EnderecoGuia);
+  if (selEnd && end) {
+    const o = [...selEnd.options].find(x => x.value && (_vipNorm(x.value) === end || _vipNorm(x.textContent).startsWith(end + ' ')));
+    if (o) selEnd.value = o.value;
+  }
+}
+// O que ainda falta preencher na linha (nomes dos campos)
+function _cascFaltando(r, eGuia) {
+  const val = id => (document.getElementById(`casc-${id}-${r}`)?.value || '').trim();
+  const falta = [];
+  const pede = (id, nome) => { if (!val(id)) falta.push(nome); };
+  pede('arma', 'Arma');
+  if (!eGuia) return falta;
+  const tipo = val('guia');
+  pede('guia', 'Tipo de guia');
+  if (tipo === 'Caça' || tipo === 'Manutenção') { pede('cidade', 'Cidade'); pede('uf', 'UF'); }
+  if (tipo === 'Caça-Treinamento Tiro' || tipo === 'Tiro Esportivo') {
+    pede('nomeClube', 'Nome do clube'); pede('crClube', 'CR do clube'); pede('enderecoClube', 'Endereço do clube');
+    pede('cepClube', 'CEP do clube'); pede('cidadeClube', 'Cidade do clube');
+  }
+  if (tipo === 'Mudança de Local de Acervo') { pede('endMudOrigem', 'Endereço de origem'); pede('endMudDestino', 'Endereço de destino'); }
+  else if (document.getElementById(`casc-endOrigem-${r}`)) pede('endOrigem', 'Endereço de origem');
+  return falta;
+}
+// Id do documento que a linha está renovando ('' se desmarcado ou se a arma escolhida for outra)
+function _cascDocRenov(r) {
+  const chk = document.getElementById(`casc-renovchk-${r}`);
+  if (!chk || !chk.checked) return '';
+  const arma = (document.getElementById(`casc-arma-${r}`)?.value || '').split('|')[0];
+  return (chk.dataset.arma && arma && chk.dataset.arma !== arma) ? '' : chk.value;
+}
+function _cascRenovAtualizar() {
+  document.querySelectorAll('[id^="casc-renovchk-"]').forEach(chk => {
+    const r = chk.id.split('-').pop();
+    const box = document.getElementById(`casc-renovfalta-${r}`);
+    if (!box) return;
+    const falta = _cascFaltando(r, !!document.getElementById(`casc-guia-${r}`));
+    const outraArma = chk.checked && document.getElementById(`casc-arma-${r}`)?.value && !_cascDocRenov(r);
+    box.innerHTML = (outraArma ? '<div style="color:#b45309"><i class="bi bi-exclamation-triangle me-1"></i>A arma escolhida é diferente da do documento: não será tratado como renovação dele.</div>' : '')
+      + (falta.length ? `<div style="color:#b45309"><i class="bi bi-pencil-square me-1"></i>Falta preencher: <strong>${esc(falta.join(', '))}</strong></div>`
+        : '<div style="color:#166534"><i class="bi bi-check2-circle me-1"></i>Tudo preenchido — confira antes de criar.</div>');
+  });
+}
+function _cascRenovCaixaHtml(r, doc) {
+  if (!doc) return '';
+  const guia = doc.TipoDocumento === 'Guia de Tráfego';
+  const val = doc.DataValidade ? normISO(doc.DataValidade) : '';
+  return `<div style="background:#faf5ff;border:1px solid #e9d5ff;border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:12.5px">
+    <label class="checkbox-item" style="margin:0;font-weight:600;color:#6d28d9"><input type="checkbox" id="casc-renovchk-${r}" value="${esc(String(doc.id))}" data-arma="${esc(String(doc.ArmaVinculadaId || ''))}" checked /> <span><i class="bi bi-arrow-repeat me-1"></i>Renova ${guia ? 'a guia' : 'o CRAF'}: ${esc([doc.ArmaVinculadaDesc, guia ? doc.TipoGuia : '', guia ? _destinoGuia(doc) : ''].filter(Boolean).join(' · ') || 'documento')}${val ? ` — validade ${fmtDate(val)}` : ''}</span></label>
+    <div id="casc-renovfalta-${r}" style="margin-top:4px"></div></div>`;
+}
+
+// ============================================================
 // CRIAÇÃO EM CASCATA — abre vários processos de uma demanda de uma vez
 // (Guia de Tráfego / Renovação de CRAF / Segunda via de CRAF com qtd > 1).
 // ============================================================
@@ -20419,6 +20798,10 @@ async function abrirCascataDemanda(demandaId, itemIdx) {
     // Renovação / 2ª via de CRAF: cada arma só pode ser escolhida uma vez
     window._cascataDemanda = { demandaId, itemIdx, criados, armaUnica: ehRenovacaoCRAF(item.tipo) || item.tipo === 'Segunda via de CRAF' };
     const eGuia = item.tipo === 'Guia de Tráfego';
+    // V6.32: documentos escolhidos no orçamento para renovar (cada um preenche uma linha)
+    const idsRenov = docsRenovPendentes(item, d, processos);
+    const docsAll = idsRenov.length ? await App.getDocumentos() : [];
+    const docsRenov = idsRenov.map(id => docsAll.find(x => String(x.id) === id)).filter(Boolean).slice(0, restantes);
     const armaOpts = armas.map(a => `<option value="${a.id}|${esc(a.AtividadeCadastrada||'')}|${esc(a.Marca||'')}|${esc(a.Modelo||'')}">${a.Especie ? esc(a.Especie)+' · ' : ''}${esc(a.Marca||'')} ${esc(a.Modelo||'')}${a.NumeroSerie ? ' ('+esc(a.NumeroSerie)+')' : ''} — ${esc(a.AtividadeCadastrada||'')}</option>`).join('');
     const clubeOpts = (window._clubesCadastrados || []).slice().sort((a,b)=>(a.Title||'').localeCompare(b.Title||'','pt-BR')).map(cl => `<option value="${cl.id}">${esc(cl.Title)}</option>`).join('');
     const endOrigemOpts = buildEndOrigemGuiaOpts();
@@ -20430,11 +20813,13 @@ async function abrirCascataDemanda(demandaId, itemIdx) {
       if (!eGuia) {
         return `<div style="border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:10px">
           <div style="font-weight:600;font-size:13px;margin-bottom:6px">${ehRenovacaoCRAF(item.tipo) ? 'Arma' : 'Processo'} ${r+1}</div>
+          ${_cascRenovCaixaHtml(r, docsRenov[r])}
           <label style="font-size:12px">Arma</label>${armaSel}
         </div>`;
       }
       return `<div style="border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:10px">
         <div style="font-weight:600;font-size:13px;margin-bottom:8px">Processo ${r+1}</div>
+        ${_cascRenovCaixaHtml(r, docsRenov[r])}
         <div class="form-grid">
           <div><label>Arma</label>${armaSel}</div>
           <div><label>Tipo de Guia</label>
@@ -20478,6 +20863,7 @@ async function abrirCascataDemanda(demandaId, itemIdx) {
       <div style="background:#fff;border-radius:12px;padding:22px;max-width:700px;width:100%;max-height:88vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.25)">
         <h3 style="margin:0 0 4px;font-size:16px"><i class="bi bi-list-check me-2" style="color:var(--accent)"></i>Abrir Processos — ${esc(item.tipo)}</h3>
         <p style="font-size:12.5px;color:var(--text-muted);margin:0 0 12px">Demanda ${esc(d.numero||'')} · ${esc(d.clienteNome||'')} · ${restantes} ${ehRenovacaoCRAF(item.tipo) ? 'arma(s) a renovar — as armas do mesmo acervo ficam juntas num processo só (taxa por arma)' : 'processo(s) a criar'}. Deixe a arma em branco nos que não quiser criar agora — a demanda continua aberta para eles.</p>
+        ${docsRenov.length ? `<div style="background:#faf5ff;border:1px solid #e9d5ff;border-radius:8px;padding:10px 12px;margin-bottom:14px;font-size:12.5px;color:#6d28d9"><i class="bi bi-arrow-repeat me-1"></i><strong>${docsRenov.length} ${rotuloDocsRenov(item.tipo, docsRenov.length)} para renovar</strong> — os campos já vieram preenchidos com os dados do documento antigo.${eGuia ? ' O N° da GT não é copiado: cada guia nova recebe o seu.' : ''}</div>` : ''}
         ${item.obs ? `<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:10px 12px;margin-bottom:14px;font-size:12.5px;color:#92400e"><i class="bi bi-chat-left-text me-1"></i><strong>Observação da demanda:</strong> ${esc(item.obs)}</div>` : ''}
         ${linhas}
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
@@ -20487,6 +20873,11 @@ async function abrirCascataDemanda(demandaId, itemIdx) {
       </div>`;
     modal.addEventListener('click', e => { if (e.target === modal) modal.remove(); });
     document.body.appendChild(modal);
+    if (docsRenov.length) {
+      docsRenov.forEach((doc, r) => _cascPreencherRenov(r, doc, eGuia));
+      _cascRenovAtualizar();
+      ['input', 'change'].forEach(ev => modal.addEventListener(ev, _cascRenovAtualizar));
+    }
   } catch(e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
 
@@ -20538,6 +20929,7 @@ async function criarProcessosCascata() {
     // Coleta as linhas preenchidas (arma selecionada). Em branco = pular.
     const paraCriar = [];
     let emBranco = 0;
+    const incompletos = [];   // renovações com campo faltando
     for (let r = 0; r < restantes; r++) {
       const arma = document.getElementById(`casc-arma-${r}`)?.value || '';
       if (!arma) { emBranco++; continue; }
@@ -20558,11 +20950,21 @@ async function criarProcessosCascata() {
         const endMudO = g(`casc-endMudOrigem-${r}`);    if (endMudO) dadosEsp.endMudancaOrigem = endMudO;
         const endMudD = g(`casc-endMudDestino-${r}`);   if (endMudD) dadosEsp.endMudancaDestino = endMudD;
       }
-      paraCriar.push({ arma, tipoGuia, dadosEsp });
+      const renovDoc = _cascDocRenov(r);
+      if (renovDoc) { const f = _cascFaltando(r, eGuia); if (f.length) incompletos.push(`${eGuia ? 'Processo' : 'Arma'} ${r + 1}: ${f.join(', ')}`); }
+      paraCriar.push({ arma, tipoGuia, dadosEsp, renovDoc });
     }
     if (!paraCriar.length) { toast('Selecione a arma de ao menos um processo.', 'warning'); return; }
     if (ctx.armaUnica && new Set(paraCriar.map(l => String(l.arma).split('|')[0])).size < paraCriar.length) {
       toast('A mesma arma foi escolhida mais de uma vez. Corrija antes de criar.', 'warning'); return;
+    }
+    if (incompletos.length) {
+      const ok = await confirmarModal({
+        titulo: 'Faltam informações',
+        mensagem: `Ainda falta preencher — ${incompletos.join(' · ')}. O ideal é voltar e completar. Deseja criar assim mesmo?`,
+        okLabel: 'Criar assim mesmo', okCor: '#d97706', icone: 'bi-pencil-square',
+      });
+      if (!ok) return;
     }
     if (emBranco > 0) {
       const ok = await confirmarModal({
@@ -20597,6 +20999,7 @@ async function criarProcessosCascata() {
         const armaIds = grupo.map(l => l.arma);
         const docCrafIds = {};
         armaIds.forEach(v => { const aid = String(v).split('|')[0]; const doc = crafDoProcessoRenovacao({ ClienteId: d.clienteId }, { armaId: aid }, docsCli, aid); if (doc) docCrafIds[aid] = String(doc.id); });
+        grupo.forEach(l => { if (l.renovDoc) docCrafIds[String(l.arma).split('|')[0]] = l.renovDoc; });   // CRAF escolhido no orçamento
         const dadosEsp = { armaId: armaIds[0], armaIds, acervo, docCrafIds };
         const chkCraf = checklistRenovacaoCRAF(item.tipo, [acervo]);
         const stCraf = statusInicialPeloChecklist('Parado', chkCraf);
@@ -20626,6 +21029,9 @@ async function criarProcessosCascata() {
         dadosEsp.armaIds = grupo.map(l => l.arma);
         dadosEsp.acervo = String(linha.arma).split('|')[1] || '';
       }
+      // V6.32: liga o processo à(s) guia(s) antiga(s) que ele renova
+      const docGuiaIds = Object.fromEntries(grupo.filter(l => eGuia && l.renovDoc).map(l => [String(l.arma).split('|')[0], l.renovDoc]));
+      if (Object.keys(docGuiaIds).length) dadosEsp.docGuiaIds = docGuiaIds;
       const checklist = buildChecklistItems(item.tipo, eGuia ? (linha.tipoGuia || null) : null);
       const stIni = statusInicialPeloChecklist('Parado', checklist);
       const fields = {
@@ -21730,10 +22136,10 @@ function vencimentosVIP(clientes, documentos, processos, dias) {
     if (d === null || d < 0 || d > dias) return;
     out.push({ chave: `${tipo}|${c.id}|${ref}|${iso}`, tipo, clienteId: String(c.id), cliente: c.Title || '', data: iso, dias: d });
   };
-  let emRenov = {}; try { emRenov = crafsEmRenovacao(processos || [], documentos || []); } catch (e) {}
+  let emRenov = {}; try { emRenov = docsEmRenovacao(processos || [], documentos || []); } catch (e) {}
   (documentos || []).forEach(doc => {
     const c = ids.get(String(doc.ClienteId)); if (!c || doc.Desconsiderada === 'sim') return;
-    if (doc.TipoDocumento === 'CRAF' && emRenov[String(doc.id)]) return;
+    if (emRenov[String(doc.id)]) return;
     add(c, doc.TipoDocumento || 'Documento', 'doc' + doc.id, doc.DataValidade);
   });
   vip.forEach(c => {
@@ -24208,8 +24614,8 @@ function documentosVencidosDaVarredura(resultados, hoje, clientes, crafsRenov) {
       const val = a.campos && a.campos.validade;
       if (!val || !/^\d{4}-\d{2}-\d{2}/.test(val) || val.slice(0, 10) >= hoje) return;
       const cli = porId[String(cid)] || {};
-      // CRAF vencido com renovação protocolada ("Em renovação"): vem desmarcado
-      const emRenov = a.tipo === 'craf' && (crafsRenov || []).some(d => String(d.ClienteId) === String(cid) && d.LinkArquivo && d.LinkArquivo === a.webUrl);
+      // CRAF / Guia vencida "Em renovação": vem desmarcado
+      const emRenov = (a.tipo === 'craf' || a.tipo === 'gt') && (crafsRenov || []).some(d => String(d.ClienteId) === String(cid) && d.LinkArquivo && d.LinkArquivo === a.webUrl);
       linhas.push({ clienteId: String(cid), cliente: cli.Title || '(cliente)', id: a.id, nome: a.nome, webUrl: a.webUrl, tipo: VENC_TIPOS_DOC[a.tipo] || a.tipo || '—', validade: val.slice(0, 10), emRenov, marcado: !emRenov });
     });
   });
@@ -24226,7 +24632,7 @@ async function _vencVerificar() {
   if (s.rodando) { box.innerHTML = '<p style="font-size:13px;color:var(--text-muted)">A varredura ainda está rodando (veja o progresso no card acima). Clique de novo quando terminar.</p>'; return; }
   if (!s.resultados) { box.innerHTML = '<p style="font-size:13px;color:var(--text-muted)">Nenhuma varredura feita ainda. Clique em <strong>Iniciar varredura</strong> no card acima e, quando terminar, verifique de novo.</p>'; return; }
   const [clientes, docs, processos] = await Promise.all([App.getClientes(), App.getDocumentos(), App.getProcessos()]);
-  const emRenov = crafsEmRenovacao(processos, docs);
+  const emRenov = docsEmRenovacao(processos, docs);
   const crafsRenov = docs.filter(d => emRenov[String(d.id)]);
   window._vencLinhas = documentosVencidosDaVarredura(s.resultados, hojeISO(), clientes, crafsRenov);
   _vencRender();
@@ -24250,7 +24656,7 @@ function _vencRender() {
       <tbody>${linhas.map((l, i) => `<tr>
         <td><input type="checkbox" ${l.marcado ? 'checked' : ''} onchange="window._vencLinhas[${i}].marcado=this.checked;_vencRender()" /></td>
         <td><a href="javascript:void 0" onclick="navigate('clientes/perfil',{id:'${escJs(l.clienteId)}',tab:'documentos'})">${esc(l.cliente)}</a></td>
-        <td>${l.webUrl ? `<a href="${esc(l.webUrl)}" target="_blank" rel="noopener">${esc(l.nome)}</a>` : esc(l.nome)}${l.emRenov ? ' <span class="badge" style="background:#ede9fe;color:#6d28d9" title="CRAF com renovação protocolada">Em renovação</span>' : ''}</td>
+        <td>${l.webUrl ? `<a href="${esc(l.webUrl)}" target="_blank" rel="noopener">${esc(l.nome)}</a>` : esc(l.nome)}${l.emRenov ? ' <span class="badge" style="background:#ede9fe;color:#6d28d9" title="Documento com processo de renovação em andamento">Em renovação</span>' : ''}</td>
         <td>${esc(l.tipo)}</td>
         <td style="white-space:nowrap;color:var(--danger)">${fmtDate(l.validade)}</td>
       </tr>`).join('')}</tbody>
