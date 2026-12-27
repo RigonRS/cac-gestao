@@ -41,13 +41,9 @@ const CONFIG = {
   // URL do gateway de WhatsApp (deixe vazio '' enquanto não estiver no ar).
   waGatewayUrl: 'https://wa.prbelico.com.br',
 
-  // --- ARIA (assistente de voz local) ---
-  // URL do assistente local (projeto "assistente-local", roda no PC). O botão da ARIA
-  // (ao lado do sino) só aparece para Matheus e Simone enquanto estiver em teste.
-  //   • Endereço pela rede privada Tailscale (funciona no PC e no celular logados):
-  //     https://rigon-pc.tail151174.ts.net  (aponta para o PC do Matheus na porta 8765)
-  //   • Para testar só no PC: 'http://localhost:8765'. Vazio '' desliga o botão.
-  ariaUrl: 'https://rigon-pc.tail151174.ts.net',
+  // --- ARIA (assistente, no mesmo servidor do WhatsApp) ---
+  // O botão ao lado do sino só aparece para Matheus e Simone. Vazio '' desliga o botão.
+  ariaUrl: 'https://wa.prbelico.com.br/aria',
 
   // --- CONFIGURAÇÕES DO ESCRITÓRIO ---
   nomeEscritorio: 'Escritório CAC',
