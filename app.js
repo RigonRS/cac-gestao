@@ -13301,11 +13301,14 @@ function renderConfigChecklists() {
     <div class="card">
       <div class="card-header">
         <h3><i class="bi bi-list-check me-2" style="color:#2563eb"></i>Editar Checklists dos Processos</h3>
-        <button class="btn btn-primary" onclick="salvarConfigChecklists()"><i class="bi bi-floppy me-1"></i>Salvar Alterações</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-outline" onclick="atualizarChecklistsAbertos()" title="Leva os checklists salvos para os processos que ainda não foram protocolados"><i class="bi bi-arrow-repeat me-1"></i>Atualizar processos já abertos</button>
+          <button class="btn btn-primary" onclick="salvarConfigChecklists()"><i class="bi bi-floppy me-1"></i>Salvar Alterações</button>
+        </div>
       </div>
       <div class="card-body">
         ${chkCatSecaoHtml()}
-        <p style="font-size:12px;color:var(--text-muted);margin:0 0 16px">Use as setas para reordenar, o × para remover e o campo abaixo de cada lista para adicionar itens (escolha um já existente na lista suspensa ou digite um novo). As alterações valem para os processos criados a partir do salvamento.</p>
+        <p style="font-size:12px;color:var(--text-muted);margin:0 0 16px">Use as setas para reordenar, o × para remover e o campo abaixo de cada lista para adicionar itens (escolha um já existente na lista suspensa ou digite um novo). Ao salvar, o sistema pergunta se quer levar a mudança também aos processos já abertos e ainda não protocolados.</p>
         <datalist id="chk-pool">${poolOpts}</datalist>
         <div style="display:grid;gap:14px">
           ${listas.map((L, li) => `
@@ -13383,14 +13386,140 @@ function chkRestaurar(li) {
 
 async function salvarConfigChecklists() {
   showLoading();
+  let mudados = null;
   try {
     const cfg = JSON.parse(JSON.stringify(window._chkEdit));
+    // V6.35: quais tipos mudaram agora (para oferecer a atualização dos processos já abertos)
+    mudados = Object.keys(cfg).filter(t => JSON.stringify(cfg[t]) !== JSON.stringify(CHECKLISTS[t]));
     await App.graph._writeFile('checklists_config', cfg);
     aplicarOverrideChecklists(cfg);
     await salvarCategoriasChecklist();   // V6.22: categorias dos itens e ordem dos cards do Painel
     window._chkEdit = null;
     toast('Checklists salvos com sucesso!', 'success');
     renderConfiguracoes('menu');
+  } catch(e) { mudados = null; toast(e.message, 'error'); } finally { hideLoading(); }
+  if (mudados && mudados.length) await atualizarChecklistsAbertos(mudados);
+}
+
+// ------------------------------------------------------------
+// V6.35: o checklist é copiado para o processo quando ele é aberto. Aqui a mudança feita em
+// Configurações chega também aos processos já abertos que ainda não foram protocolados.
+//  - item novo entra desmarcado, na posição do checklist atual;
+//  - item marcado ou com observação nunca some, mesmo que tenha saído do checklist;
+//  - o status segue a mesma regra de marcar/desmarcar itens (_statusAutoChecklist).
+// ------------------------------------------------------------
+const STATUS_ATUALIZA_CHECKLIST = ['Parado', 'Processo Futuro', 'Aguardando Documentos', 'A Protocolar', 'Aguardando Assinatura'];
+function _chaveItemChk(n) { return String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim(); }
+
+// O que mudaria neste processo: { novo, entram, saem, status } ou null se já está em dia.
+function _compararChecklistProcesso(p) {
+  if (!p || !STATUS_ATUALIZA_CHECKLIST.includes(p.Status) || processoTemProtocolo(p)) return null;
+  let atual; try { atual = JSON.parse(p.ChecklistJSON || '[]'); } catch (e) { return null; }
+  if (!Array.isArray(atual)) return null;
+  atual = atual.filter(i => i && i.nome);
+  const tipo = p.TipoProcesso, dados = _dadosEspProc(p);
+  let modelo;
+  if (ehRenovacaoCRAF(tipo)) {
+    // O item muda conforme o acervo da arma: sem saber o acervo, não mexe
+    const acervos = [dados.acervo, ...(Array.isArray(dados.armaIds) ? dados.armaIds : [dados.armaId]).map(a => String(a || '').split('|')[1])].filter(Boolean);
+    if (!acervos.length) return null;
+    modelo = checklistRenovacaoCRAF(tipo, [...new Set(acervos)]).map(i => i.nome);
+  } else modelo = getChecklist(tipo, dados.tipoGuia || null);
+  if (!modelo.length) return null;
+  const doModelo = new Set(modelo.map(_chaveItemChk)), usados = new Set();
+  const entram = [];
+  const novo = modelo.map(nome => {
+    const i = atual.findIndex((x, n) => !usados.has(n) && _chaveItemChk(x.nome) === _chaveItemChk(nome));
+    if (i < 0) { entram.push(nome); return { nome, concluido: false, observacao: '' }; }
+    usados.add(i); return { ...atual[i], nome };
+  });
+  const saem = [];
+  atual.forEach((x, n) => {
+    if (usados.has(n)) return;
+    if (x.concluido || String(x.observacao || '').trim()) novo.push(x); else if (!doModelo.has(_chaveItemChk(x.nome))) saem.push(x.nome);
+  });
+  if (!entram.length && !saem.length) return null;   // só a ordem diferente não é motivo para mexer
+  const era = atual.every(i => i.concluido), ficou = novo.length > 0 && novo.every(i => i.concluido);
+  const status = era === ficou ? null : _statusAutoChecklist(p.Status, era, ficou, ficou);
+  return { novo, entram, saem, status };
+}
+
+// tipos = só estes (depois de salvar); vazio = todos (botão em Editar Checklists).
+async function atualizarChecklistsAbertos(tipos) {
+  if (!isAdminUser()) { toast('Apenas administradores podem atualizar os checklists.', 'error'); return; }
+  if (!tipos && window._chkEdit && JSON.stringify(window._chkEdit) !== JSON.stringify(_chkInitEdit())) { toast('Há mudanças ainda não salvas. Clique em "Salvar Alterações" primeiro.', 'warning'); return; }
+  let procs = [];
+  showLoading();
+  try { procs = await App.graph._readFile(CONFIG.listas.processos); } catch (e) { toast(e.message, 'error'); return; } finally { hideLoading(); }
+  const grupos = new Map();
+  (Array.isArray(procs) ? procs : []).forEach(p => {
+    if (tipos && !tipos.includes(p.TipoProcesso)) return;
+    const c = _compararChecklistProcesso(p); if (!c) return;
+    const sub = p.TipoProcesso === 'Guia de Tráfego' ? (_dadosEspProc(p).tipoGuia || '') : '';
+    const k = [p.TipoProcesso + (sub ? ` — ${sub}` : ''), c.entram.join('|'), c.saem.join('|')].join('##');
+    if (!grupos.has(k)) grupos.set(k, { nome: k.split('##')[0], entram: c.entram, saem: c.saem, itens: [] });
+    grupos.get(k).itens.push({ id: String(p.id), cliente: p.ClienteNome || '—', status: c.status });
+  });
+  const lista = [...grupos.values()].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  if (!lista.length) { if (!tipos) toast('Todos os processos abertos já estão com o checklist em dia.', 'success'); return; }
+  window._chkAbertos = lista;
+  document.getElementById('modal-chk-abertos')?.remove();
+  const m = document.createElement('div');
+  m.id = 'modal-chk-abertos';
+  const nomesTxt = l => l.map(n => `<strong>${esc(n)}</strong>`).join(', ');
+  m.innerHTML = `
+    <div style="position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px">
+      <div style="background:#fff;border-radius:14px;padding:22px;max-width:680px;width:100%;max-height:88vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.25)">
+        <h3 style="margin:0 0 6px;font-size:16px"><i class="bi bi-arrow-repeat me-2" style="color:#2563eb"></i>Atualizar o checklist dos processos já abertos</h3>
+        <p style="font-size:12.5px;color:var(--text-muted);margin:0 0 14px">Só processos ainda não protocolados. O que já está marcado, ou tem observação, continua como está.</p>
+        ${lista.map((g, i) => {
+          const volta = g.itens.filter(x => x.status === 'Aguardando Documentos').length, vai = g.itens.filter(x => x.status === 'A Protocolar').length;
+          return `<label style="display:flex;gap:10px;align-items:flex-start;border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:8px;cursor:pointer">
+            <input type="checkbox" id="chk-ab-${i}" checked style="margin-top:3px;width:auto">
+            <span style="font-size:13px;flex:1">
+              <strong>${esc(g.nome)}</strong> · ${g.itens.length} ${g.itens.length === 1 ? 'processo' : 'processos'}
+              ${g.entram.length ? `<br><span style="color:#16a34a">Entra:</span> ${nomesTxt(g.entram)}` : ''}
+              ${g.saem.length ? `<br><span style="color:#dc2626">Sai (não estava marcado):</span> ${nomesTxt(g.saem)}` : ''}
+              ${volta ? `<br><span style="color:#b45309">${volta} em "A Protocolar" ${volta === 1 ? 'volta' : 'voltam'} para "Aguardando Documentos", porque passa a faltar item.</span>` : ''}
+              ${vai ? `<br><span style="color:#b45309">${vai} ${vai === 1 ? 'fica completo e vai' : 'ficam completos e vão'} para "A Protocolar".</span>` : ''}
+              <br><span style="font-size:11.5px;color:var(--text-muted)">${esc(g.itens.slice(0, 8).map(x => x.cliente).join(', '))}${g.itens.length > 8 ? ` e mais ${g.itens.length - 8}` : ''}</span>
+            </span></label>`; }).join('')}
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px">
+          <button class="btn btn-ghost" onclick="document.getElementById('modal-chk-abertos').remove()">Agora não</button>
+          <button class="btn btn-primary" onclick="confirmarChecklistsAbertos()"><i class="bi bi-check2 me-1"></i>Atualizar</button>
+        </div>
+      </div>
+    </div>`;
+  document.body.appendChild(m);
+}
+
+async function confirmarChecklistsAbertos() {
+  const ids = new Set((window._chkAbertos || []).filter((g, i) => document.getElementById(`chk-ab-${i}`)?.checked).flatMap(g => g.itens.map(x => x.id)));
+  if (!ids.size) { toast('Escolha ao menos um tipo de processo.', 'warning'); return; }
+  document.getElementById('modal-chk-abertos')?.remove();
+  showLoading();
+  try {
+    let n = 0;
+    // Compara de novo na versão mais nova: se alguém marcou um item agora, a marca fica.
+    await App.graph.alterarArquivo(CONFIG.listas.processos, itens => {
+      n = 0;
+      if (!Array.isArray(itens) || !itens.length) throw new Error('A lista de processos veio vazia. Nada foi alterado.');
+      const agora = new Date();
+      itens.forEach(p => {
+        if (!ids.has(String(p.id))) return;
+        const c = _compararChecklistProcesso(p); if (!c) return;
+        p.ChecklistJSON = JSON.stringify(c.novo); n++;
+        if (c.status) {
+          let h; try { h = JSON.parse(p.HistoricoStatus || '[]'); } catch (e) { h = []; }
+          h.push({ data: agora.toLocaleDateString('pt-BR'), hora: agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), status: c.status, usuario: 'Sistema (checklist)' });
+          p.Status = c.status; p.HistoricoStatus = JSON.stringify(h);
+        }
+      });
+      return itens;
+    });
+    App.invalidateCache('processos');
+    registrarMovimentacao('Checklists atualizados', `${n} processo(s) já abertos receberam o checklist atual`);
+    toast(`${n} ${n === 1 ? 'processo atualizado' : 'processos atualizados'}.`, 'success');
   } catch(e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
 

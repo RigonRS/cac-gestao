@@ -27,6 +27,8 @@ window.AriaApp = (function () {
   .aria-gasto { font-size:11px; color:#94a3b8; padding:5px 14px; border-bottom:1px solid #1e293b; display:flex; align-items:center; gap:8px; }
   .aria-gasto i { flex:1; height:3px; border-radius:2px; background:#1e293b; overflow:hidden; }
   .aria-gasto i b { display:block; height:100%; background:#38bdf8; width:0; transition:width .4s; }
+  .aria-pg { display:block; width:calc(100% - 24px); margin:8px 12px 0; padding:8px 12px; border:1px solid #166534; border-radius:10px; background:#052e16; color:#bbf7d0; font:inherit; font-size:12.5px; text-align:left; cursor:pointer; }
+  .aria-pg[hidden] { display:none; } .aria-pg:hover { background:#14532d; }
   .aria-gasto.alto { color:#fbbf24; } .aria-gasto.alto i b { background:#fbbf24; }
   .aria-conversa { flex:1; overflow-y:auto; padding:14px; display:flex; flex-direction:column; gap:8px; -webkit-overflow-scrolling:touch; }
   .aria-bolha { max-width:88%; padding:9px 12px; border-radius:13px; line-height:1.42; font-size:14px; overflow-wrap:anywhere; white-space:pre-wrap; }
@@ -117,6 +119,7 @@ window.AriaApp = (function () {
           ${op.aoFechar ? '<button data-b="fechar" title="Fechar" aria-label="Fechar"><i class="bi bi-x-lg"></i></button>' : ''}
         </div></div>
       <div class="aria-gasto" hidden><span></span><i><b></b></i></div>
+      <button class="aria-pg" data-b="pagamentos" hidden></button>
       <div class="aria-conversa" aria-live="polite"></div>
       <div class="aria-centro">
         <div class="aria-status">${PARADO}</div>
@@ -235,6 +238,9 @@ window.AriaApp = (function () {
       el.querySelector('span').textContent = `mês: ${reais(g.mes)} de ${reais(g.limite)}${g.aviso === 'limite' ? ' · limite atingido' : g.aviso ? ' · já passou de 70%' : ''}`;
       el.querySelector('b').style.width = Math.min(100, g.mes / g.limite * 100) + '%';
     }
+    // Comprovantes que o script reconheceu e ainda não foram registrados. Contar não gasta; conversar sobre eles, sim.
+    const btPg = botao('pagamentos', () => enviar('Quais pagamentos chegaram para registrar?'));
+    function mostrarPagamentos(n) { btPg.hidden = !(n > 0); btPg.textContent = n === 1 ? '1 pagamento recebido para registrar' : `${n} pagamentos recebidos para registrar`; }
     function mostrarOpcoes(o) {
       const d = document.createElement('div'); d.className = 'aria-ops';
       for (const x of o.lista) {
@@ -284,6 +290,7 @@ window.AriaApp = (function () {
         acao(d) { clearTimeout(tEspera); const l = op.acao && op.acao(d); if (l) links.push(l); },
         organizacao(d) { orgs.push(d); },
         custo(d) { fim = { ...fim, custo: d }; },
+        pagamentos(d) { mostrarPagamentos(d.n); },
         fim(d) { fim = { ...fim, situacao: d.situacao }; },
       };
       try {
@@ -441,7 +448,7 @@ window.AriaApp = (function () {
     async function abrir() {
       prepararEscuta();
       try {
-        const e = await json('/estado'); mostrarGasto(e.gasto);
+        const e = await json('/estado'); mostrarGasto(e.gasto); mostrarPagamentos(e.pagamentos);
         if (!conversa.children.length) e.historico.forEach((h) => { if (!h.texto) return; bolha('eu', h.texto); bolha('ia', h.resposta || '(sem resposta)'); linhaCusto(h.custo); });
         if (!e.claude) dizerStatus('Falta a chave do Claude no servidor.');
         else if (e.disco) dizerStatus(`Atenção: o disco do servidor está ${e.disco}% cheio.`);
