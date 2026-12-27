@@ -89,6 +89,7 @@ window.AriaApp = (function () {
     app.innerHTML = `
       <div class="aria-head"><img src="${base}logo-192.png" alt=""><div><div class="aria-tit">ARIA</div><div class="aria-sub">Assistente virtual P&amp;R</div></div>
         <div class="aria-acoes">
+          ${op.antiga ? '<button data-b="antiga" title="Usar a Aria antiga" aria-label="Usar a Aria antiga"><i class="bi bi-arrow-counterclockwise"></i></button>' : ''}
           <button data-b="mudo"></button>
           <button data-b="memoria" title="O que a Aria aprendeu" aria-label="Memória"><i class="bi bi-journal-bookmark"></i></button>
           <button data-b="limpar" title="Começar outra conversa" aria-label="Começar outra conversa"><i class="bi bi-trash"></i></button>
@@ -372,6 +373,7 @@ window.AriaApp = (function () {
       if (ocupado) cancelarPedido(); calar(); conversa.innerHTML = ''; dizerStatus('Conversa nova.');
       try { await pedirApi('/nova-conversa', { method: 'POST', corpo: {} }); } catch (e) {}
     });
+    botao('antiga', () => { pararEscuta(true); calar(); op.antiga(); });
     botao('fechar', () => { pararEscuta(true); calar(); op.aoFechar(); });
 
     // ---- Memória ----

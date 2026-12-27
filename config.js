@@ -44,6 +44,8 @@ const CONFIG = {
   // --- ARIA (assistente, no mesmo servidor do WhatsApp) ---
   // O botão ao lado do sino só aparece para Matheus e Simone. Vazio '' desliga o botão.
   ariaUrl: 'https://wa.prbelico.com.br/aria',
+  // Aria antiga (PC do Matheus, pelo Tailscale): reserva enquanto a nova está em teste.
+  ariaUrlAntiga: 'https://rigon-pc.tail151174.ts.net',
 
   // --- CONFIGURAÇÕES DO ESCRITÓRIO ---
   nomeEscritorio: 'Escritório CAC',

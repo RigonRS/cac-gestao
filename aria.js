@@ -1,6 +1,7 @@
 // ============================================================
 // ARIA — botão ao lado do sino e janela dentro do Gestão.
-// Só aparece para administradores (Matheus e Simone). A conversa e a voz ficam em
+// Só aparece para administradores (Matheus e Simone). No computador abre nesta janela; no
+// celular abre a página /aria, feita para tela pequena. A conversa e a voz ficam em
 // aria/aria-app.js (o mesmo arquivo da página do celular, /aria); quem pensa é o servidor.
 // ============================================================
 (function () {
@@ -34,12 +35,32 @@
   }
 
   let aria = null, montando = null;
-  function carregar() {
-    if (window.AriaApp) return Promise.resolve();
+  // ---- Durante o teste: a nova está no ar e com a chave do Claude? Senão, abre a antiga. ----
+  let situacao = null, vistaEm = 0;
+  function novaPronta() {
+    if (situacao && Date.now() - vistaEm < 60000) return situacao;
+    vistaEm = Date.now();
+    situacao = fetch(url().replace(/\/+$/, '') + '/saude', { signal: AbortSignal.timeout(4000) })
+      .then((r) => (r.ok ? r.json() : {})).then((j) => !!j.pronta).catch(() => false).then((v) => { respondeu = v; if (!v) vistaEm = 0; return v; });
+    return situacao;
+  }
+  let respondeu = null; // última resposta: true, false ou null (ainda não sei)
+  const noCelular = () => matchMedia('(max-width:700px)').matches || (matchMedia('(pointer:coarse)').matches && Math.min(screen.width, screen.height) < 700);
+  async function abrirAntiga() {
+    fecharAria();
+    try { if (!window.AriaAntiga) await arquivo('aria-antiga.js?v=' + VERSAO); AriaAntiga.abrir(); }
+    catch (e) { if (typeof toast === 'function') toast('A Aria não está disponível agora.', 'error'); }
+  }
+
+  function arquivo(src) {
     return new Promise((ok, erro) => {
-      const s = document.createElement('script'); s.src = `aria/aria-app.js?v=${VERSAO}`;
+      const s = document.createElement('script'); s.src = src;
       s.onload = ok; s.onerror = () => { s.remove(); erro(new Error('Não consegui carregar a Aria.')); }; document.head.appendChild(s);
     });
+  }
+  function carregar() {
+    if (window.AriaApp) return Promise.resolve();
+    return arquivo(`aria/aria-app.js?v=${VERSAO}`);
   }
   function montar() {
     if (aria) return Promise.resolve();
@@ -50,12 +71,17 @@
       document.body.append(f, p);
     }
     montando = carregar().then(() => {
-      aria = AriaApp.criar({ raiz: document.getElementById('aria-popup'), url: url(), base: 'aria/', token: () => waIdToken(), acao: executarAcao, aoFechar: fecharAria });
+      aria = AriaApp.criar({ raiz: document.getElementById('aria-popup'), url: url(), base: 'aria/', token: () => waIdToken(), acao: executarAcao, aoFechar: fecharAria,
+        ...(CONFIG.ariaUrlAntiga ? { antiga: abrirAntiga } : {}) });
     }).finally(() => { montando = null; });
     return montando;
   }
   async function abrirAria() {
     if (!liberado()) return;
+    // Já se sabe que está no ar: abre a página na hora (depois de esperar, o celular bloqueia a aba).
+    if (noCelular() && respondeu) { window.open('aria/', '_blank'); return; }
+    if (!(await novaPronta())) { abrirAntiga(); return; }
+    if (noCelular()) { location.href = 'aria/'; return; }
     const m = montar();
     document.getElementById('aria-backdrop').classList.add('aberto'); document.getElementById('aria-popup').classList.add('aberto');
     try { await m; aria.abrir(); setTimeout(() => aria.focar(), 200); }
@@ -69,7 +95,8 @@
   function ariaAplicarVisibilidade() {
     const btn = document.getElementById('btn-aria'); if (!btn) return;
     btn.style.display = liberado() ? '' : 'none';
-    if (liberado() && /(?:^|[?&])app=aria(?:&|$)/.test(location.search)) location.replace('aria/'); // link antigo do celular
+    if (liberado()) novaPronta();
+    if (liberado() && /(?:^|[?&])app=aria(?:&|$)/.test(location.search)) novaPronta().then((v) => (v ? location.replace('aria/') : abrirAntiga())); // link antigo do celular
   }
   Object.assign(window, { abrirAria, fecharAria, ariaAplicarVisibilidade });
 
