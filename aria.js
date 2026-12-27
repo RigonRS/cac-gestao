@@ -6,7 +6,7 @@
 // ============================================================
 (function () {
   'use strict';
-  const VERSAO = '1';
+  const VERSAO = '2';
   const CSS = `
     #btn-aria { margin-left:auto; position:relative; transition:transform .15s, filter .2s; }
     #btn-aria img { filter:drop-shadow(0 0 3px rgba(56,189,248,.5)); }

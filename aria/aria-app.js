@@ -61,6 +61,9 @@ window.AriaApp = (function () {
   .aria-regra small { color:#7dd3fc; display:block; margin-bottom:2px; } .aria-regra textarea { width:100%; background:#0b1220; color:#e2e8f0; border:1px solid #334155; border-radius:8px; padding:7px; font:inherit; font-size:16px; }
   .aria-regra .bt { display:flex; gap:12px; margin-top:6px; } .aria-regra .bt button { background:none; border:none; color:#94a3b8; cursor:pointer; padding:4px 0; font-size:12.5px; }
   .aria-regra .bt button:hover { color:#e2e8f0; }
+  .aria-org { display:flex; flex-direction:column; align-items:flex-start; gap:6px; }
+  .aria-desfazer { background:none; border:1px solid #475569; color:#cbd5e1; border-radius:8px; padding:8px 12px; min-height:36px; font:inherit; font-size:13px; cursor:pointer; }
+  .aria-desfazer:hover { background:#1e293b; } .aria-desfazer:disabled { opacity:.7; cursor:default; }
   @media (prefers-reduced-motion:reduce){ .aria-mic.ouvindo::before,.aria-mic.ouvindo::after{animation:none;opacity:.7} }`;
 
   const ESPERAS = ['Deixa eu verificar…', 'Só um instante…', 'Analisando os dados…', 'Já te respondo…',
@@ -68,6 +71,24 @@ window.AriaApp = (function () {
   const SDK_FALA = 'https://cdn.jsdelivr.net/npm/microsoft-cognitiveservices-speech-sdk@1.53.0/distrib/browser/microsoft.cognitiveservices.speech.sdk.bundle-min.js';
   const SDK_FALA_HASH = 'sha384-YG0CfpDhvvBF6YvDNHgeAPtRBdnkEnbLtXyPhAfT+dB7uCoCZgcIruOnhmQhJQqv';
   const PARADO = 'Toque no logo e fale.';
+  const SEM_VOZ = 'A voz falhou agora. A resposta completa está na tela.';
+  const PRAZO_VOZ = 20000; // quanto esperar a Francisca antes de desistir de falar
+
+  // Siglas da área que o reconhecedor de voz não conhece. Vale só para o que foi falado, não para o digitado.
+  const SIGLAS = [
+    [/\b(?:jews?|jeu|jiu|guru|grus?|g\.? ?r\.? ?u\.?|g[eê] erre u|gr[uú]s?)(?![\p{L}\p{N}])/giu, 'GRU'],
+    [/\b((?:taxas?|guias?|pagamentos?|boletos?) d[eoa]s? )(?:cru|dru|gelo|geo|drew|grew|true)(?![\p{L}\p{N}])/giu, '$1GRU'],
+    [/\b(?:crafs?|crafes?|crafis?|crafts?|cracks?|krafs?|crefs?|grafs?|c[eê] r[aá] f[eé]?)(?![\p{L}\p{N}])/giu, 'CRAF'],
+    [/\b(?:si|ci|see) ?ma[fv]e?(?![\p{L}\p{N}])/giu, 'SIMAF'],
+    [/\bsin ?arme?(?![\p{L}\p{N}])/giu, 'SINARM'],
+    [/\b(?:c ?t ?f|c[eê] t[eê] [eé]fe)(?![\p{L}\p{N}])/giu, 'CTF'],
+    [/\bc[eê] erre(?![\p{L}\p{N}])/giu, 'CR'],
+    [/\banexo (?:c|c[eê]|se|ser|s[eé])(?![\p{L}\p{N}])/giu, 'Anexo C'],
+  ];
+  const corrigir = (t) => SIGLAS.reduce((s, [re, por]) => s.replace(re, por), String(t || ''));
+  // O navegador dá mais de um palpite: fica com o que tem mais termos da área (empate: o primeiro).
+  const TERMOS = /\b(?:GRU|CRAF|SIMAF|SINARM|SIGMA|CTF|CR|Anexo C|guias? de tr[aá]fego|acervo|or[cç]amentos?|demandas?|processos?|protocolos?)(?![\p{L}\p{N}])/giu;
+  const melhorPalpite = (alts) => { let m = '', n = -1; for (const a of alts) { const c = corrigir(a), q = (c.match(TERMOS) || []).length; if (q > n) { n = q; m = c; } } return m; };
   // iPhone/iPad e Safari só tocam áudio que veio inteiro; os outros tocam enquanto baixa.
   const AUDIO_INTEIRO = /iPad|iPhone|iPod/.test(navigator.userAgent) || (/Safari/.test(navigator.userAgent) && !/Chrome|Chromium|Edg|Android/.test(navigator.userAgent)) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
@@ -121,39 +142,29 @@ window.AriaApp = (function () {
     const json = async (c, o) => (await pedirApi(c, o)).json();
 
     // ---- Voz: uma fila de áudios num único tocador (o iPhone só libera um) ----
-    let mudo = lido('aria_mudo') === '1', liberado = false, tocando = false, vez = 0, fila = [];
+    let mudo = lido('aria_mudo') === '1', liberado = false, tocando = false, vez = 0, fila = [], falou = false, semVoz = false;
     const som = new Audio(); som.preload = 'auto';
     function liberarAudio() {
       if (liberado) return; liberado = true;
       som.src = SILENCIO; som.play().catch(() => { liberado = false; });
     }
     function calar() {
-      vez++; fila = []; tocando = false;
+      vez++; fila = []; tocando = false; falou = false; semVoz = false;
       try { som.pause(); } catch (e) {}
-      if ('speechSynthesis' in window) speechSynthesis.cancel();
     }
-    function vozNavegador(texto) {
-      return new Promise((ok) => {
-        if (!('speechSynthesis' in window) || !texto) return ok();
-        const u = new SpeechSynthesisUtterance(texto); u.lang = 'pt-BR'; u.rate = 1.03;
-        const br = speechSynthesis.getVoices().filter((v) => /pt[-_]BR/i.test(v.lang));
-        u.voice = br.find((v) => /natural|neural|online/i.test(v.name)) || br[0] || null;
-        const t = setTimeout(ok, 3000 + texto.length * 90); // alguns navegadores não avisam quando terminam
-        u.onend = u.onerror = () => { clearTimeout(t); ok(); };
-        speechSynthesis.speak(u);
-      });
-    }
-    // Toca um áudio. Devolve false se não começou em 3 segundos (aí entra a voz do navegador).
-    function tocarUrl(url, minha) {
+    // Toca um áudio. Devolve false se ele não veio (nunca troca pela voz do navegador: ficava estranho).
+    function tocarUrl(f, minha) {
       return new Promise((resolve) => {
-        let feito = false, blob = null;
-        const fim = (ok) => { if (feito) return; feito = true; clearTimeout(prazo); som.onplaying = som.onended = som.onerror = som.onpause = null; if (blob) URL.revokeObjectURL(blob); resolve(ok); };
-        const prazo = setTimeout(() => { fim(false); if (minha === vez) try { som.pause(); } catch (e) {} }, 3000);
-        som.onplaying = () => { clearTimeout(prazo); if (app.dataset.t0 && !app.dataset.som) app.dataset.som = Date.now() - app.dataset.t0; };
-        som.onended = () => fim(true); som.onerror = () => fim(false);
+        let feito = false, blob = null, prazo = null;
+        const fim = (ok) => { if (feito) return; feito = true; clearTimeout(prazo); som.onplaying = som.onended = som.onerror = som.onpause = som.ontimeupdate = null; if (blob) URL.revokeObjectURL(blob); resolve(ok); };
+        const vigiar = (ms) => { clearTimeout(prazo); prazo = setTimeout(() => { fim(minha !== vez); if (minha === vez) try { som.pause(); } catch (e) {} }, ms); };
+        vigiar(PRAZO_VOZ);
+        som.onplaying = () => { vigiar(10000); if (app.dataset.t0 && !app.dataset.som) app.dataset.som = Date.now() - app.dataset.t0; };
+        som.ontimeupdate = () => vigiar(10000);
+        som.onended = () => fim(true); som.onerror = () => fim(minha !== vez);
         som.onpause = () => { if (minha !== vez) fim(true); };
-        const ir = (src) => { if (minha !== vez) return fim(true); som.src = src; som.play().catch(() => fim(minha !== vez)); };
-        if (url.inteiro) url.inteiro.then((b) => { blob = URL.createObjectURL(b); ir(blob); }).catch(() => fim(false)); else ir(url.src);
+        const ir = (src) => { if (feito) return; if (minha !== vez) return fim(true); som.src = src; som.play().catch(() => fim(minha !== vez)); };
+        if (f.inteiro) f.inteiro.then((b) => { if (feito) return; blob = URL.createObjectURL(b); ir(blob); }).catch(() => fim(minha !== vez)); else ir(f.src);
       });
     }
     async function andarFila() {
@@ -161,14 +172,17 @@ window.AriaApp = (function () {
       const minha = vez;
       while (fila.length && minha === vez) {
         const f = fila.shift();
-        if (!(await tocarUrl(f, minha)) && minha === vez) await vozNavegador(f.texto);
+        // Falhou um trecho: para de falar e avisa. A resposta completa continua na tela.
+        if (!(await tocarUrl(f, minha)) && minha === vez && !f.espera) { semVoz = true; fila = []; if (!ocupado) dizerStatus(SEM_VOZ); }
       }
       if (minha === vez) tocando = false;
     }
-    function falar(src, texto) {
-      if (mudo) return;
-      const f = { src, texto };
-      if (AUDIO_INTEIRO) { f.inteiro = fetch(src).then((r) => { if (!r.ok) throw 0; return r.blob(); }); f.inteiro.catch(() => {}); }
+    // O primeiro trecho toca enquanto baixa; os seguintes já vão sendo baixados inteiros, para não engasgar.
+    function falar(src, espera) {
+      if (mudo || semVoz) return;
+      const f = { src, espera };
+      if (AUDIO_INTEIRO || (!espera && falou)) { f.inteiro = fetch(src).then((r) => { if (!r.ok) throw 0; return r.blob(); }); f.inteiro.catch(() => {}); }
+      if (!espera) falou = true;
       fila.push(f); andarFila();
     }
     const btMudo = botao('mudo', () => { mudo = !mudo; guardar('aria_mudo', mudo ? '1' : '0'); if (mudo) calar(); pintarMudo(); });
@@ -231,6 +245,22 @@ window.AriaApp = (function () {
       return d;
     }
 
+    // Pastas onde os documentos foram guardados + botão de desfazer (com confirmação).
+    function mostrarOrganizacao(o) {
+      const d = document.createElement('div'); d.className = 'aria-org';
+      for (const p of o.pastas) if (/^https:\/\//.test(p.url || '')) { const a = document.createElement('a'); a.className = 'aria-link'; a.href = p.url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = `Abrir pasta: ${p.nome}`; d.appendChild(a); }
+      const b = document.createElement('button'); b.className = 'aria-desfazer'; b.textContent = 'Desfazer esta organização'; d.appendChild(b);
+      b.onclick = async () => {
+        if (!b.dataset.sim) { b.dataset.sim = 1; b.textContent = 'Toque de novo para desfazer'; setTimeout(() => { if (!b.disabled) { delete b.dataset.sim; b.textContent = 'Desfazer esta organização'; } }, 6000); return; }
+        b.disabled = true; b.textContent = 'Desfazendo…';
+        try {
+          const r = await json('/desfazer', { method: 'POST', corpo: { acao: o.acao } }), ck = r.checklist_desmarcado.reduce((n, c) => n + c.itens.length, 0);
+          b.remove(); bolha('ia', `Desfeito: ${r.retirados} arquivo${r.retirados === 1 ? '' : 's'} retirado${r.retirados === 1 ? '' : 's'} e ${ck} ${ck === 1 ? 'item desmarcado' : 'itens desmarcados'} no checklist. ${r.mantidos.length ? 'Mantive, porque alguém alterou depois: ' + r.mantidos.join('; ') + '. ' : ''}Os originais continuam em "Recebidos Whatsapp".`);
+        } catch (e) { b.disabled = e.status === 409; b.textContent = e.status ? e.message : 'Não consegui falar com o servidor. Toque de novo.'; }
+      };
+      return d;
+    }
+
     // ---- Um pedido ----
     let ocupado = false, corte = null;
     async function enviar(texto, escolha) {
@@ -242,16 +272,17 @@ window.AriaApp = (function () {
       const n = espera(); dizerStatus(ESPERAS[n]);
       app.dataset.t0 = Date.now(); delete app.dataset.som;
       // Atalho (abrir página) responde na hora: aí a frase de espera nem toca.
-      const tEspera = setTimeout(() => { if (ocupado) falar(`${base}voz/espera-${n + 1}.mp3`, ESPERAS[n]); }, 250);
-      let resp = '', ops = null, comecou = false, fim = null; const links = [];
+      const tEspera = setTimeout(() => { if (ocupado) falar(`${base}voz/espera-${n + 1}.mp3`, true); }, 250);
+      let resp = '', ops = null, comecou = false, fim = null; const links = [], orgs = [];
       corte = new AbortController();
       const eventos = {
         inicio() { comecou = true; },
         andamento(d) { dizerStatus(d.texto + '…'); },
         texto(d) { resp += d.d; b.classList.remove('aria-pensando'); pintar(b, resp); rolar(); },
-        fala(d) { clearTimeout(tEspera); falar(`${URLB}/voz/${d.id}.mp3`, d.texto); },
+        fala(d) { clearTimeout(tEspera); falar(`${URLB}/voz/${d.id}.mp3`); },
         opcoes(d) { ops = d; },
         acao(d) { clearTimeout(tEspera); const l = op.acao && op.acao(d); if (l) links.push(l); },
+        organizacao(d) { orgs.push(d); },
         custo(d) { fim = { ...fim, custo: d }; },
         fim(d) { fim = { ...fim, situacao: d.situacao }; },
       };
@@ -283,13 +314,15 @@ window.AriaApp = (function () {
       else if (!resp) pintar(b, 'Não consegui responder. Tente de novo.');
       if (ops && !(fim && fim.situacao === 'cancelado')) conversa.appendChild(mostrarOpcoes(ops));
       links.forEach((l) => { const a = document.createElement('a'); a.className = 'aria-link'; a.href = l.href; a.target = '_blank'; a.rel = 'noopener'; a.textContent = l.texto; conversa.appendChild(a); });
+      orgs.forEach((o) => conversa.appendChild(mostrarOrganizacao(o)));
       if (fim && fim.custo) { linhaCusto(fim.custo.pedido); if (fim.custo.limite) mostrarGasto(fim.custo); }
-      rolar(); dizerStatus(PARADO); ocupado = false; corte = null;
+      rolar(); dizerStatus(semVoz ? SEM_VOZ : PARADO); ocupado = false; corte = null;
     }
     async function recuperar() {
-      for (let i = 0; i < 20; i++) {
+      // Organizar documentos pode levar minutos: espera enquanto o servidor disser que está trabalhando.
+      for (let i = 0, falhas = 0; i < 250 && falhas < 20; i++) {
         await new Promise((r) => setTimeout(r, 3000));
-        try { const e = await json('/estado'); mostrarGasto(e.gasto); if (!e.ocupado) return e.historico[e.historico.length - 1]; } catch (e) {}
+        try { const e = await json('/estado'); falhas = 0; mostrarGasto(e.gasto); if (!e.ocupado) return e.historico[e.historico.length - 1]; } catch (e) { falhas++; }
       }
       return null;
     }
@@ -319,7 +352,7 @@ window.AriaApp = (function () {
     }
     function ouviu(texto) {
       pararEscuta(false);
-      texto = String(texto || '').trim();
+      texto = corrigir(texto).trim();
       if (!texto) { dizerStatus('Não ouvi nada. Toque no logo e fale.'); return; }
       campo.value = texto; dizerStatus('Toque no texto para corrigir.');
       // Uma pausa curta para dar tempo de corrigir; tocar no campo segura o envio.
@@ -347,8 +380,8 @@ window.AriaApp = (function () {
     }
     function escutarNavegador() {
       const rec = new SR(); let vivo = true, texto = '';
-      rec.lang = 'pt-BR'; rec.interimResults = true; rec.maxAlternatives = 1;
-      rec.onresult = (ev) => { if (!vivo) return; texto = Array.from(ev.results).map((r) => r[0].transcript).join(' '); campo.value = texto; };
+      rec.lang = 'pt-BR'; rec.interimResults = true; rec.maxAlternatives = 5;
+      rec.onresult = (ev) => { if (!vivo) return; texto = Array.from(ev.results).map((r) => melhorPalpite(Array.from(r).map((x) => x.transcript))).join(' ').replace(/\s+/g, ' '); campo.value = texto; };
       rec.onerror = (ev) => { if (!vivo || ev.error === 'no-speech') return; vivo = false; pararEscuta(true); dizerStatus(ev.error === 'not-allowed' ? 'Libere o microfone para este site e toque de novo.' : 'Não consegui ouvir. Toque de novo.'); };
       rec.onend = () => { if (vivo) { vivo = false; ouviu(texto); } };
       rec.start();
@@ -411,9 +444,10 @@ window.AriaApp = (function () {
         const e = await json('/estado'); mostrarGasto(e.gasto);
         if (!conversa.children.length) e.historico.forEach((h) => { if (!h.texto) return; bolha('eu', h.texto); bolha('ia', h.resposta || '(sem resposta)'); linhaCusto(h.custo); });
         if (!e.claude) dizerStatus('Falta a chave do Claude no servidor.');
+        else if (e.disco) dizerStatus(`Atenção: o disco do servidor está ${e.disco}% cheio.`);
       } catch (e) { dizerStatus(e.status ? e.message : 'Sem conexão com o servidor da Aria.'); }
     }
     return { abrir, enviar, fechar: () => { pararEscuta(true); calar(); }, focar: () => campo.focus(), el: app };
   }
-  return { criar };
+  return { criar, corrigir, melhorPalpite };
 })();

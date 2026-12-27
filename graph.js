@@ -194,10 +194,11 @@ class GraphService {
       const corpo = JSON.stringify(dados);
       const res = await this._fetchComPrazo(url, {
         method: 'PUT',
-        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json', ...(opcoes.versao ? { 'If-Match': opcoes.versao } : {}) },
         body: corpo
       }, GraphService.PRAZO_GRAVACAO_MS);
       if (!res.ok) {
+        if (opcoes.versao && (res.status === 412 || res.status === 409)) throw Object.assign(new Error('Outra pessoa salvou ao mesmo tempo.'), { conflito: true });
         if (res.status === 401 && tentativa < 3) {
           await this._sleep(500 * tentativa);
           return this._writeFile(nome, dados, tentativa + 1, { ...opcoes, _inicio: inicio });
@@ -221,6 +222,8 @@ class GraphService {
     } catch (e) {
       if ((e.name === 'TypeError' || e.name === 'TimeoutError') && tentativa < 3) {
         this._diag({ tipo: 'gravacao', nome, ms: Date.now() - inicio, ok: false, erro: e.message + ' (tentando de novo)', tentativa });
+        // O navegador recusou o pedido (e não foi demora): deixa de conferir a versão, para nunca impedir de salvar
+        if (opcoes.versao && e.name === 'TypeError') { this._semConferencia = true; opcoes = { ...opcoes, versao: null }; }
         await this._sleep(1000 * tentativa);
         return this._writeFile(nome, dados, tentativa + 1, { ...opcoes, _inicio: inicio });
       }
@@ -260,25 +263,65 @@ class GraphService {
     return item;
   }
 
+  // V6.34: versão (eTag) atual do arquivo. Falhou ou não existe = null (grava como sempre).
+  async _versaoArquivo(nome) {
+    try {
+      const token = await this.getToken();
+      const r = await this._fetchComPrazo(`${this._driveBase()}/${CONFIG.dataFolderPath}/${nome}.json?$select=eTag`, { headers: { 'Authorization': `Bearer ${token}` }, cache: 'no-store' }, 8000);
+      return r.ok ? (JSON.parse(r.texto).eTag || null) : null;
+    } catch (e) { return null; }
+  }
+  // V6.34: ler → mudar → gravar SEM apagar o que outra pessoa salvou no meio.
+  // Anota a versão, lê, muda e grava dizendo "só aceite se ninguém mexeu". Se mexeram, lê de novo e
+  // reaplica só esta mudança. mudar(lista) devolve a lista nova e pode rodar mais de uma vez.
+  // umaVez: em vez de reaplicar, avisa o usuário (para mudanças que não podem ser repetidas).
+  alterarArquivo(nome, mudar, op = {}) {
+    if (!CONFIG.gravacaoConferida) return this._alterar(nome, mudar, op);
+    // Mudanças no mesmo arquivo feitas por este computador vão uma de cada vez
+    const fila = this._filaGravar = this._filaGravar || {};
+    const p = (fila[nome] || Promise.resolve()).then(() => this._alterar(nome, mudar, op));
+    fila[nome] = p.catch(() => {});
+    return p;
+  }
+  async _alterar(nome, mudar, { umaVez = false } = {}) {
+    const MAX = 6;
+    let anterior = null;
+    for (let tent = 1; tent <= MAX; tent++) {
+      const conferir = CONFIG.gravacaoConferida && !this._semConferencia && tent < MAX; // a última grava como antes
+      const versao = conferir ? await this._versaoArquivo(nome) : null; // antes da leitura, nunca depois
+      // Recusou, mas o arquivo não mudou: a conferência não funciona aqui. Segue sem ela.
+      if (versao && versao === anterior) this._semConferencia = true;
+      delete this._leiturasEmAndamento[nome]; // uma leitura começada antes da versão não serve
+      const nova = mudar(await this._readFile(nome));
+      try { return await this._writeFile(nome, nova, 1, { versao: this._semConferencia ? null : versao }); }
+      catch (e) {
+        if (!e.conflito) throw e;
+        anterior = versao;
+        this._diag({ tipo: 'gravacao', nome, ms: 0, ok: false, erro: 'outra pessoa salvou no meio (reaplicando a mudança)', tentativa: tent });
+        if (umaVez && (await this._versaoArquivo(nome)) !== versao) throw new Error('Outra pessoa salvou neste mesmo momento. Confira na tela se a sua alteração entrou antes de repetir.');
+        await this._sleep(250 * tent + Math.random() * 400);
+      }
+    }
+  }
+
   async createItem(colecao, fields) {
-    const items = await this._readFile(colecao);
     const novo = { id: `${Date.now()}${Math.random().toString(36).substr(2, 6)}`, ...fields };
-    items.push(novo);
-    await this._writeFile(colecao, items);
+    // Se já entrou numa tentativa anterior, não entra de novo
+    await this.alterarArquivo(colecao, items => items.some(i => String(i.id) === String(novo.id)) ? items : [...items, novo]);
     return novo;
   }
 
   async updateItem(colecao, id, fields) {
-    const items = await this._readFile(colecao);
-    const idx = items.findIndex(i => String(i.id) === String(id));
-    if (idx < 0) throw new Error('Registro não encontrado para atualizar');
-    items[idx] = { ...items[idx], ...fields };
-    await this._writeFile(colecao, items);
+    await this.alterarArquivo(colecao, items => {
+      const idx = items.findIndex(i => String(i.id) === String(id));
+      if (idx < 0) throw new Error('Registro não encontrado para atualizar');
+      items[idx] = { ...items[idx], ...fields };
+      return items;
+    });
   }
 
   async deleteItem(colecao, id) {
-    const items = await this._readFile(colecao);
-    await this._writeFile(colecao, items.filter(i => String(i.id) !== String(id)));
+    await this.alterarArquivo(colecao, items => items.filter(i => String(i.id) !== String(id)));
   }
 
   // ---- INICIALIZAÇÃO ----

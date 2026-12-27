@@ -4523,10 +4523,11 @@ async function confirmarDesmembrarGuia(processoId) {
   showLoading();
   try {
     // ler → alterar → gravar com a versão mais nova do arquivo (tudo numa gravação só)
-    const itens = await App.graph._readFile(CONFIG.listas.processos);
+    let p, novos;
+    await App.graph.alterarArquivo(CONFIG.listas.processos, itens => {
     const idx = itens.findIndex(x => String(x.id) === String(processoId));
     if (idx < 0) throw new Error('Processo não encontrado.');
-    const p = itens[idx];
+    p = itens[idx];
     const dados = _dadosEspProc(p);
     const lista = Array.isArray(dados.armaIds) ? dados.armaIds.slice() : [];
     if (!sel.length || sel.length >= lista.length || sel.some(k => k >= lista.length)) throw new Error('Seleção inválida — confira as armas e tente de novo.');
@@ -4536,7 +4537,7 @@ async function confirmarDesmembrarGuia(processoId) {
     const entrada = txt => ({ data: agora.toLocaleDateString('pt-BR'), hora: agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), status: txt, usuario });
     const hist = JSON.parse(p.HistoricoStatus || '[]') || [];
     const acervoDe = a => String(a).split('|')[1] || dados.acervo || '';
-    const novos = sel.map((k, i) => {
+    novos = sel.map((k, i) => {
       const arma = lista[k];
       const d2 = { ...dados, armaId: arma, acervo: acervoDe(arma), desmembradoDe: String(p.id) };
       delete d2.armaIds;
@@ -4553,7 +4554,8 @@ async function confirmarDesmembrarGuia(processoId) {
     ajustarGuiasRenovadas(dFica);
     itens[idx] = { ...p, ValorProcesso: v.fica, DadosEspecificosJSON: JSON.stringify(dFica),
       HistoricoStatus: JSON.stringify(hist.concat([entrada(`Desmembrado — ${sel.length} arma(s) separada(s) em processo(s) próprio(s)`)])) };
-    await App.graph._writeFile(CONFIG.listas.processos, itens.concat(novos));
+    return itens.concat(novos);
+    }, { umaVez: true });
     App.invalidateCache('processos');
     registrarMovimentacao('Guia desmembrada', `${p.ClienteNome || ''} — ${sel.length} arma(s) separada(s) (${novos.length + 1} processos)`);
     document.getElementById('modal-desmembrar')?.remove();
@@ -21912,18 +21914,19 @@ async function marcarItemChecklistPainel(processoId, chaveItem, nomeItem) {
   showLoading();
   try {
     // ler → alterar → gravar com a versão mais nova do arquivo
-    const itens = await App.graph._readFile(CONFIG.listas.processos);
-    const idx = itens.findIndex(x => String(x.id) === String(processoId));
-    if (idx < 0) throw new Error('Processo não encontrado.');
-    const p = itens[idx];
-    const chk = JSON.parse(p.ChecklistJSON || '[]') || [];
-    const i = chk.findIndex(it => it && !it.concluido && _chkChave(it.nome) === chaveItem);
-    if (i < 0) { toast('Este item já estava marcado no checklist.', 'info'); }
-    else {
+    let p, nomeMarcado = '', novo = null;
+    const JA = new Error('Este item já estava marcado no checklist.');
+    await App.graph.alterarArquivo(CONFIG.listas.processos, itens => {
+      const idx = itens.findIndex(x => String(x.id) === String(processoId));
+      if (idx < 0) throw new Error('Processo não encontrado.');
+      p = itens[idx];
+      const chk = JSON.parse(p.ChecklistJSON || '[]') || [];
+      const i = chk.findIndex(it => it && !it.concluido && _chkChave(it.nome) === chaveItem);
+      if (i < 0) throw JA;
       const eraTodos = chk.length > 0 && chk.every(x => x.concluido);
       chk[i].concluido = true;
       const campos = { ChecklistJSON: JSON.stringify(chk) };
-      const novo = _statusAutoChecklist(p.Status, eraTodos, chk.every(x => x.concluido), true);
+      novo = _statusAutoChecklist(p.Status, eraTodos, chk.every(x => x.concluido), true);
       if (novo) {
         const hist = JSON.parse(p.HistoricoStatus || '[]') || [];
         const agora = new Date();
@@ -21931,9 +21934,13 @@ async function marcarItemChecklistPainel(processoId, chaveItem, nomeItem) {
         campos.Status = novo; campos.HistoricoStatus = JSON.stringify(hist);
       }
       itens[idx] = { ...p, ...campos };
-      await App.graph._writeFile(CONFIG.listas.processos, itens);
-      registrarMovimentacao('Checklist marcado (Painel)', `${chk[i].nome} — ${p.TipoProcesso || ''} — ${p.ClienteNome || ''}`);
-      toast(`"${chk[i].nome}" marcado no checklist.${novo ? ` Status alterado para "${novo}".` : ''}`, 'success');
+      nomeMarcado = chk[i].nome;
+      return itens;
+    }).catch(e => { if (e !== JA) throw e; });
+    if (!nomeMarcado) toast(JA.message, 'info');
+    else {
+      registrarMovimentacao('Checklist marcado (Painel)', `${nomeMarcado} — ${p.TipoProcesso || ''} — ${p.ClienteNome || ''}`);
+      toast(`"${nomeMarcado}" marcado no checklist.${novo ? ` Status alterado para "${novo}".` : ''}`, 'success');
     }
     App.invalidateCache('processos');
     hideLoading();
