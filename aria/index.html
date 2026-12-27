@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>ARIA · Assistente P&amp;R</title>
+  <meta name="theme-color" content="#0f172a">
+  <meta name="robots" content="noindex">
+  <meta name="apple-mobile-web-app-title" content="ARIA">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="logo-192.png"><link rel="apple-touch-icon" href="logo-192.png">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+  <style>
+    html,body { margin:0; height:100%; background:#0f172a; color:#e2e8f0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+    #janela { position:fixed; inset:0; height:100dvh; padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom); max-width:720px; margin:0 auto; }
+    #entrar { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; text-align:center; padding:24px; }
+    #entrar img { width:120px; height:120px; border-radius:50%; } #entrar p { margin:0; color:#94a3b8; max-width:320px; line-height:1.5; }
+    #entrar button { background:#38bdf8; color:#001018; border:none; border-radius:12px; padding:13px 26px; font-size:16px; font-weight:600; cursor:pointer; }
+    [hidden] { display:none !important; }
+  </style>
+</head>
+<body>
+  <div id="entrar"><img src="logo-192.png" alt=""><p id="recado">Abrindo…</p><button id="bt" hidden>Entrar com a conta Microsoft</button></div>
+  <div id="janela" hidden></div>
+  <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.20.0/lib/msal-browser.min.js"></script>
+  <script src="aria-app.js?v=1"></script>
+  <script src="celular.js?v=1"></script>
+</body>
+</html>

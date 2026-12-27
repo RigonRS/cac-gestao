@@ -2,6 +2,9 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
+  <!-- Login da Aria no celular (/aria): a Microsoft devolve o login para esta página, e ele é
+       repassado para lá. Só vale na aba que pediu (aviso "aria_login"); não afeta o login do Gestão. -->
+  <script>(function(){try{var t=+sessionStorage.getItem('aria_login');if(!t||window.opener||!/[#&](code|error)=/.test(location.hash))return;sessionStorage.removeItem('aria_login');if(Date.now()-t>9e5)return;location.replace('aria/'+location.hash);document.write('<plaintext style="display:none">');}catch(e){}})();</script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <!-- Evita que o navegador guarde uma versão antiga da página (sempre carrega a última atualização) -->
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
