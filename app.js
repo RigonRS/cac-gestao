@@ -2603,7 +2603,7 @@ async function renderClientePerfil(id, tab = 'dados') {
           <input type="checkbox" ${cliente.NaoAnalisarVencimentos === 'sim' ? 'checked' : ''} onchange="toggleNaoAnalisarVencimentos('${id}',this.checked)" />
           Não analisar vencimentos de Docs
         </label>
-        ${cliente.PossuiIntermediador === 'sim' ? `<div id="perfil-intermediador" style="font-size:12px;color:var(--text-muted);margin-top:4px" title="Para alterar, use o botão Editar do cliente"><i class="bi bi-person-video2 me-1" style="color:#c2410c"></i>Intermediador: <strong style="color:var(--text)">${esc(cliente.IntermediadorNome || '—')}</strong>${cliente.IntermediadorCelular ? ` · ${esc(cliente.IntermediadorCelular)}` : ''}</div>` : ''}
+        ${cliente.PossuiIntermediador === 'sim' ? `<div id="perfil-intermediador" style="font-size:12px;color:var(--text-muted);margin-top:4px" title="Para alterar, use o botão Editar do cliente"><i class="bi bi-person-video2 me-1" style="color:#c2410c"></i>Intermediador: <strong style="color:#111827">${esc(cliente.IntermediadorNome || '—')}</strong>${cliente.IntermediadorCelular ? ` · ${esc(cliente.IntermediadorCelular)}` : ''}</div>` : ''}
       </div>
       <div class="btn-group" style="margin-left:auto;flex-wrap:wrap">
         <button class="btn btn-outline btn-sm" onclick="imprimirDadosCliente('${id}')"><i class="bi bi-printer"></i> Imprimir Dados</button>
@@ -22978,6 +22978,8 @@ async function iniciarApp() {
   }
 
   // Mostrar itens de menu restritos a Matheus e Simone
+  // V6.36: o número no canto vem do próprio app.js carregado (antes era um texto fixo e ficava para trás)
+  { const v = document.getElementById('versao-sistema'), a = document.querySelector('script[src*="app.js?v="]'); if (v && a) v.textContent = 'V' + a.getAttribute('src').split('?v=')[1]; }
   { const navVal = document.getElementById('nav-valores-processos'); if (navVal) navVal.style.display = ''; }   // V6.30: todos consultam
   if (isAdminUser()) {
     const navMov = document.getElementById('nav-registro-movimentacoes');
@@ -24730,6 +24732,13 @@ async function renderImportarDocumentos() {
     </div></div>
     <div id="imp-revisao"></div>
     <div class="card" style="margin-top:16px">
+      <div class="card-header"><h3><i class="bi bi-input-cursor-text me-2"></i>Nomes dos arquivos recebidos no WhatsApp</h3></div>
+      <div class="card-body">
+        <p style="margin:0 0 10px;font-size:13.5px">O servidor lê os arquivos da pasta <strong>Recebidos Whatsapp</strong> de cada cliente e põe o nome certo. Os novos são renomeados quando chegam; os antigos, de madrugada, entre 1h e 5h.</p>
+        <div id="rec-progresso" style="font-size:13px;color:var(--text-muted)">Carregando...</div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px">
       <div class="card-header"><h3><i class="bi bi-calendar-x me-2"></i>Documentos vencidos na pasta Documentos Portal</h3></div>
       <div class="card-body">
         <p style="margin:0 0 10px;font-size:13.5px">Procura, nas pastas <strong>DOCUMENTOS PORTAL</strong>, os PDFs com a validade vencida (CRAF, Guia de Tráfego, SIMAF, CTF, Avaliação Psicológica e Teste de Tiro). Você escolhe quais mover; eles vão para a pasta <strong>Docs Vencidos</strong>, dentro da pasta principal do cliente (ex.: <em>Fulano de Tal/Docs Vencidos</em>). Usa o resultado da última varredura.</p>
@@ -24738,6 +24747,42 @@ async function renderImportarDocumentos() {
       </div>
     </div>`;
   _impAcompanharVarredura();
+  _recAcompanhar();
+}
+
+// ---- V6.36: andamento da troca de nomes dos arquivos recebidos (aria/documentos/arrumar.js no servidor) ----
+function recProgressoHTML(p) {
+  const n = v => Number(v || 0).toLocaleString('pt-BR');
+  const barra = pct => `<div style="height:8px;background:#e5e7eb;border-radius:999px;margin:6px 0 8px;overflow:hidden"><div style="height:100%;width:${pct}%;background:var(--accent)"></div></div>`;
+  const parte = (a, b) => b ? Math.min(100, Math.floor(a / b * 100)) : 0;
+  if (p.contando) return `<div>Contando os arquivos: ${n(p.pastas)} de ${p.pastas_total ? n(p.pastas_total) : '?'} pastas de clientes. Isso acontece só uma vez.</div>${barra(parte(p.pastas, p.pastas_total))}`;
+  if (!p.total) return 'Nenhum arquivo nas pastas Recebidos Whatsapp.';
+  const resta = Math.max(0, p.falta - p.erros);
+  const situacao = !resta ? '<strong style="color:var(--success)">Terminou.</strong>'
+    : p.trabalhando ? '<strong style="color:var(--accent)">Trabalhando agora.</strong>'
+    : `Faltam <strong>${n(resta)}</strong>. Continua na próxima madrugada, a partir da ${p.horas[0]}h.`;
+  const extras = [`${n(p.renomeados)} com nome novo`];
+  if (p.nao_identificados) extras.push(`${n(p.nao_identificados)} não identificado(s)`);
+  if (p.erros) extras.push(`<span style="color:var(--danger)">${n(p.erros)} com erro na leitura (tenta de novo toda madrugada)</span>`);
+  if (p.ultimo) extras.push('último em ' + new Date(p.ultimo).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }));
+  return `<div><strong style="color:#111827">${n(p.feitos)} de ${n(p.total)}</strong> arquivos conferidos (${parte(p.feitos, p.total)}%). ${situacao}</div>${barra(parte(p.feitos, p.total))}<div style="font-size:12.5px">${extras.join(' · ')}</div>`;
+}
+
+function _recAcompanhar() {
+  clearInterval(window._recTimer);
+  const tick = async () => {
+    if (!document.getElementById('rec-progresso')) { clearInterval(window._recTimer); return; } // saiu da página
+    let html;
+    try { html = recProgressoHTML(await waApi('/aria/recebidos/progresso')); }
+    catch (e) {
+      // 403/404 = o servidor ainda está na versão anterior, sem esta consulta
+      html = (e.status === 403 || e.status === 404) ? 'O andamento aparece aqui depois que o servidor for atualizado.' : `<span style="color:var(--danger)">Não consegui consultar o andamento: ${esc(e.message)}</span>`;
+    }
+    const box = document.getElementById('rec-progresso');
+    if (box) box.innerHTML = html;
+  };
+  tick();
+  window._recTimer = setInterval(tick, 20000);
 }
 
 // ---- Documentos vencidos na pasta DOCUMENTOS PORTAL -> mover para "Docs Vencidos" ----
