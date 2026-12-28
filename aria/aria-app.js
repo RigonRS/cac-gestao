@@ -66,6 +66,20 @@ window.AriaApp = (function () {
   .aria-org { display:flex; flex-direction:column; align-items:flex-start; gap:6px; }
   .aria-desfazer { background:none; border:1px solid #475569; color:#cbd5e1; border-radius:8px; padding:8px 12px; min-height:36px; font:inherit; font-size:13px; cursor:pointer; }
   .aria-desfazer:hover { background:#1e293b; } .aria-desfazer:disabled { opacity:.7; cursor:default; }
+  /* Emissão de documentos: cartão com a conferência do número antes de enviar */
+  .aria-emi { align-self:stretch; background:#0b1220; border:1px solid #334155; border-radius:12px; padding:12px; display:flex; flex-direction:column; gap:10px; font-size:14px; }
+  .aria-emi b { overflow-wrap:anywhere; } .aria-emi small { color:#94a3b8; display:block; font-size:12px; line-height:1.35; }
+  .aria-emi .docs { display:flex; flex-direction:column; gap:6px; }
+  .aria-emi .doc { display:flex; align-items:center; gap:8px; } .aria-emi .doc span { flex:1; min-width:0; }
+  .aria-emi label.op { display:flex; gap:9px; align-items:flex-start; padding:9px 10px; border:1px solid #334155; border-radius:9px; cursor:pointer; }
+  .aria-emi label.op.sel { border-color:#38bdf8; background:#0c2233; } .aria-emi label.op input { margin-top:2px; width:17px; height:17px; accent-color:#38bdf8; flex:none; }
+  .aria-emi .campo { display:flex; flex-direction:column; gap:4px; }
+  .aria-emi input[type=text], .aria-emi input[type=tel], .aria-emi input[type=date] { width:100%; min-width:0; padding:8px 10px; border-radius:9px; border:1px solid #334155; background:#0f172a; color:#e2e8f0; font:inherit; font-size:16px; color-scheme:dark; }
+  .aria-emi .lin { display:flex; gap:8px; flex-wrap:wrap; } .aria-emi .lin input { flex:1; }
+  .aria-emi button { background:none; border:1px solid #475569; color:#cbd5e1; border-radius:9px; padding:9px 12px; min-height:38px; font:inherit; font-size:13.5px; cursor:pointer; }
+  .aria-emi button:hover { background:#1e293b; } .aria-emi button:disabled { opacity:.5; cursor:default; }
+  .aria-emi button.pri { background:#38bdf8; border-color:#38bdf8; color:#001018; font-weight:600; flex:1; }
+  .aria-emi .erro { color:#fca5a5; } .aria-emi .bom { color:#86efac; }
   @media (prefers-reduced-motion:reduce){ .aria-mic.ouvindo::before,.aria-mic.ouvindo::after{animation:none;opacity:.7} }`;
 
   const ESPERAS = ['Deixa eu verificar…', 'Só um instante…', 'Analisando os dados…', 'Já te respondo…',
@@ -86,10 +100,11 @@ window.AriaApp = (function () {
     [/\b(?:c ?t ?f|c[eê] t[eê] [eé]fe)(?![\p{L}\p{N}])/giu, 'CTF'],
     [/\bc[eê] erre(?![\p{L}\p{N}])/giu, 'CR'],
     [/\banexo (?:c|c[eê]|se|ser|s[eé])(?![\p{L}\p{N}])/giu, 'Anexo C'],
+    [/\b(?:d\.? ?s\.? ?a|d[eê] [eé]sse [aá])(?![\p{L}\p{N}])/giu, 'DSA'],
   ];
   const corrigir = (t) => SIGLAS.reduce((s, [re, por]) => s.replace(re, por), String(t || ''));
   // O navegador dá mais de um palpite: fica com o que tem mais termos da área (empate: o primeiro).
-  const TERMOS = /\b(?:GRU|CRAF|SIMAF|SINARM|SIGMA|CTF|CR|Anexo C|guias? de tr[aá]fego|acervo|or[cç]amentos?|demandas?|processos?|protocolos?)(?![\p{L}\p{N}])/giu;
+  const TERMOS = /\b(?:GRU|CRAF|SIMAF|SINARM|SIGMA|CTF|CR|Anexo C|DSA|procura[cç][aã]o|guias? de tr[aá]fego|acervo|or[cç]amentos?|demandas?|processos?|protocolos?)(?![\p{L}\p{N}])/giu;
   const melhorPalpite = (alts) => { let m = '', n = -1; for (const a of alts) { const c = corrigir(a), q = (c.match(TERMOS) || []).length; if (q > n) { n = q; m = c; } } return m; };
   // iPhone/iPad e Safari só tocam áudio que veio inteiro; os outros tocam enquanto baixa.
   const AUDIO_INTEIRO = /iPad|iPhone|iPod/.test(navigator.userAgent) || (/Safari/.test(navigator.userAgent) && !/Chrome|Chromium|Edg|Android/.test(navigator.userAgent)) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -267,6 +282,102 @@ window.AriaApp = (function () {
       return d;
     }
 
+    // ---- Emissão de documentos: o cartão mostra o que falta, o PDF e o número. Só envia com o toque em "Enviar". ----
+    let cartaoEmi = null;
+    function mostrarEmissao(c) {
+      if (cartaoEmi && cartaoEmi.dataset.id === c.id) cartaoEmi.remove();   // o mesmo documento: fica só o cartão novo
+      const d = document.createElement('div'); d.className = 'aria-emi'; d.dataset.id = c.id; cartaoEmi = d;
+      desenharEmissao(d, c); conversa.appendChild(d); rolar();
+    }
+    function desenharEmissao(d, c) {
+      const cria = (tag, cls, txt) => { const x = document.createElement(tag); if (cls) x.className = cls; if (txt != null) x.textContent = txt; return x; };
+      const bt = (txt, fn, cls) => { const b = cria('button', cls, txt); b.type = 'button'; b.onclick = fn; return b; };
+      const nota = cria('div'); nota.setAttribute('role', 'status');
+      const avisar = (txt, cls) => { nota.className = cls || 'erro'; nota.textContent = txt; };
+      // Redesenha o cartão como estava (sem perder o que foi digitado) e mostra o motivo.
+      const voltar = (msg, corpo) => {
+        if (corpo && corpo.campos) c.perguntas.forEach((p) => { if (corpo.campos[p.campo] !== undefined) p.valor = corpo.campos[p.campo]; });
+        desenharEmissao(d, c); const n = d.querySelector('[role=status]'); n.className = 'erro'; n.textContent = msg;
+      };
+      async function agir(corpo, esperando) {
+        if (ocupado) return voltar('Espere a Aria terminar de responder e toque de novo.', corpo);
+        d.querySelectorAll('button,input').forEach((x) => { x.disabled = true; }); avisar(esperando || 'Um instante…', 'espera');
+        try { const r = await json('/emissao/' + c.id, { method: 'POST', corpo }); desenharEmissao(d, r.cartao); dizerStatus(PARADO); rolar(); }
+        catch (e) {
+          if (e.status) return voltar(e.message, corpo);
+          // Sem resposta no meio de um envio: não dá para saber se saiu, então não oferece enviar de novo.
+          if (corpo.acao === 'enviar') { d.querySelectorAll('.pri').forEach((x) => x.remove()); avisar('A conexão caiu durante o envio. Confira na conversa do WhatsApp se o documento chegou antes de pedir de novo.'); }
+          else voltar('Não consegui falar com o servidor. Tente de novo.', corpo);
+        }
+      }
+      // Abre o PDF em outra aba. A aba abre no toque (senão o celular bloqueia) e recebe o arquivo em seguida.
+      async function verDoc(x, b) {
+        const w = window.open('', '_blank'); b.disabled = true;
+        try { const u = URL.createObjectURL(await (await pedirApi(`/emissao/${c.id}/${x.n}.pdf`)).blob()); if (w) w.location.href = u; else location.href = u; setTimeout(() => URL.revokeObjectURL(u), 300000); }
+        catch (e) { if (w) w.close(); avisar(e.status ? e.message : 'Não consegui abrir o documento. Tente de novo.'); }
+        b.disabled = false;
+      }
+      d.innerHTML = '';
+      const topo = cria('div'); topo.append(cria('b', '', c.cliente ? c.cliente.nome : 'Documento')); d.append(topo);
+      const docs = cria('div', 'docs');
+      for (const x of c.docs) {
+        const l = cria('div', 'doc'); l.append(cria('span', '', (x.enviado ? '✓ ' : '') + x.nome));
+        if (x.pronto) { const b = bt('Ver', () => verDoc(x, b)); b.setAttribute('aria-label', 'Ver ' + x.nome); l.append(b); }
+        docs.append(l);
+      }
+      d.append(docs);
+      const cancelar = () => bt('Cancelar', () => agir({ acao: 'cancelar' }));
+      const linha = (...b) => { const l = cria('div', 'lin'); l.append(...b); return l; };
+      const opcao = (grupo, marcado, tit, det, fn) => {
+        const l = cria('label', 'op' + (marcado ? ' sel' : '')), i = cria('input'); i.type = 'radio'; i.name = grupo + c.id; i.checked = marcado; i.onchange = () => fn(i, l);
+        const t = cria('div'); t.append(tit); if (det) t.append(cria('small', '', det)); l.append(i, t); return l;
+      };
+
+      if (c.situacao === 'perguntas') {
+        const campos = {};
+        for (const p of c.perguntas) {
+          const g = cria('div', 'campo'), id = `emi-${p.campo}-${c.id}`;
+          const r = cria(p.tipo === 'escolha' ? 'div' : 'label', '', p.rotulo); if (p.tipo !== 'escolha') r.htmlFor = id; g.append(r);
+          if (p.detalhe) g.append(cria('small', '', p.detalhe));
+          if (p.tipo === 'escolha' && p.valor) campos[p.campo] = p.valor;
+          if (p.tipo === 'escolha') for (const o of p.opcoes) g.append(opcao(p.campo, o.valor === p.valor, o.texto, o.detalhe, (i, l) => {
+            campos[p.campo] = o.valor; g.querySelectorAll('.op').forEach((y) => y.classList.toggle('sel', y === l));
+            if (c.perguntas.length === 1) agir({ acao: 'responder', campos }, 'Gerando o documento…');   // só uma pergunta: já segue
+          }));
+          else {
+            const i = cria('input'); i.id = id; i.type = p.tipo === 'data' ? 'date' : 'text'; i.value = campos[p.campo] = p.valor || '';
+            if (p.tipo === 'ano') { i.inputMode = 'numeric'; i.maxLength = 4; i.placeholder = 'ex.: 2021'; }
+            i.oninput = () => { campos[p.campo] = i.value.trim(); }; g.append(i);
+          }
+          d.append(g);
+        }
+        d.append(nota, c.perguntas.length === 1 && c.perguntas[0].tipo === 'escolha' ? linha(cancelar()) : linha(bt('Continuar', () => agir({ acao: 'responder', campos }, 'Gerando o documento…'), 'pri'), cancelar()));
+      } else if (c.situacao === 'falta') {
+        for (const f of c.falta) d.append(cria('div', '', `Falta no cadastro: ${f.itens.join(', ')}${c.falta.length > 1 ? ` (${f.doc})` : ''}`));
+        const ab = bt('Abrir o cadastro', () => { const l = op.acao && op.acao({ tipo: 'navegar', rota: 'clientes/editar', params: { id: c.cliente.id } }); if (l) window.open(l.href, '_blank', 'noopener'); });
+        const l = linha(ab, bt('Já completei', () => agir({ acao: 'tentar' }, 'Conferindo o cadastro…')));
+        if (!c.trava) l.append(bt('Gerar com espaço em branco', () => agir({ acao: 'mesmo_assim' }, 'Gerando o documento…')));
+        l.append(cancelar()); d.append(nota, l);
+      } else if (c.situacao === 'pronto') {
+        for (const t of c.detalhes || []) d.append(cria('small', '', t));
+        d.append(cria('div', '', c.numeros.length ? 'Enviar para qual WhatsApp?' : 'Para qual WhatsApp?'));
+        for (const n of c.numeros) d.append(opcao('num', n.fone === c.numero, n.texto, n.quem, () => agir({ acao: 'numero', numero: n.fone })));
+        const i = cria('input'); i.type = 'tel'; i.placeholder = 'Outro número com DDD'; i.setAttribute('aria-label', 'Outro número com DDD');
+        const usar = () => { if (i.value.trim()) agir({ acao: 'numero', numero: i.value }); }; i.onkeydown = (e) => { if (e.key === 'Enter') usar(); };
+        d.append(linha(i, bt('Usar', usar)), nota);
+        if (c.erro) avisar(c.erro); else if (c.dica) avisar(c.dica, 'espera');
+        const sel = c.numeros.find((n) => n.fone === c.numero);
+        const env = bt(sel ? `Enviar para ${sel.texto}` : 'Escolha o número', () => agir({ acao: 'enviar', numero: c.numero }, 'Enviando…'), 'pri'); env.disabled = !sel;
+        d.append(linha(env, cancelar()));
+      } else {
+        const sel = c.numeros.find((n) => n.fone === c.numero);
+        d.append(nota);
+        if (c.situacao === 'enviado') avisar(`Enviado para ${sel ? `${sel.texto} · ${sel.quem.split(' · ')[0]}` : 'o número escolhido'}.`, 'bom');
+        else if (c.situacao === 'incerto') avisar('O WhatsApp não confirmou o envio. Confira na conversa antes de pedir de novo.');
+        else avisar('Cancelado. Nada foi enviado.', 'espera');
+      }
+    }
+
     // ---- Um pedido ----
     let ocupado = false, corte = null;
     async function enviar(texto, escolha) {
@@ -279,7 +390,7 @@ window.AriaApp = (function () {
       app.dataset.t0 = Date.now(); delete app.dataset.som;
       // Atalho (abrir página) responde na hora: aí a frase de espera nem toca.
       const tEspera = setTimeout(() => { if (ocupado) falar(`${base}voz/espera-${n + 1}.mp3`, true); }, 250);
-      let resp = '', ops = null, comecou = false, fim = null; const links = [], orgs = [];
+      let resp = '', ops = null, comecou = false, fim = null, emi = null; const links = [], orgs = [];
       corte = new AbortController();
       const eventos = {
         inicio() { comecou = true; },
@@ -289,6 +400,7 @@ window.AriaApp = (function () {
         opcoes(d) { ops = d; },
         acao(d) { clearTimeout(tEspera); const l = op.acao && op.acao(d); if (l) links.push(l); },
         organizacao(d) { orgs.push(d); },
+        emissao(d) { emi = d; },
         custo(d) { fim = { ...fim, custo: d }; },
         pagamentos(d) { mostrarPagamentos(d.n); },
         fim(d) { fim = { ...fim, situacao: d.situacao }; },
@@ -312,7 +424,7 @@ window.AriaApp = (function () {
         else if (comecou) {   // a internet caiu, mas o servidor continua: busca a resposta quando ficar pronta
           dizerStatus('A conexão caiu. Buscando a resposta…');
           const h = await recuperar();
-          if (h) { resp = h.resposta || ''; fim = { situacao: h.situacao, custo: { pedido: h.custo } }; } else resp = resp || 'A conexão caiu e não consegui a resposta. Pergunte de novo.';
+          if (h) { resp = h.resposta || ''; fim = { situacao: h.situacao, custo: { pedido: h.custo } }; emi = h.emissao || emi; } else resp = resp || 'A conexão caiu e não consegui a resposta. Pergunte de novo.';
           pintar(b, resp);
         } else { resp = e.status ? e.message : 'Não consegui falar com o servidor da Aria. Confira a internet e tente de novo.'; pintar(b, resp); }
       }
@@ -322,6 +434,7 @@ window.AriaApp = (function () {
       if (ops && !(fim && fim.situacao === 'cancelado')) conversa.appendChild(mostrarOpcoes(ops));
       links.forEach((l) => { const a = document.createElement('a'); a.className = 'aria-link'; a.href = l.href; a.target = '_blank'; a.rel = 'noopener'; a.textContent = l.texto; conversa.appendChild(a); });
       orgs.forEach((o) => conversa.appendChild(mostrarOrganizacao(o)));
+      if (emi) mostrarEmissao(emi);
       if (fim && fim.custo) { linhaCusto(fim.custo.pedido); if (fim.custo.limite) mostrarGasto(fim.custo); }
       rolar(); dizerStatus(semVoz ? SEM_VOZ : PARADO); ocupado = false; corte = null;
     }
@@ -329,7 +442,7 @@ window.AriaApp = (function () {
       // Organizar documentos pode levar minutos: espera enquanto o servidor disser que está trabalhando.
       for (let i = 0, falhas = 0; i < 250 && falhas < 20; i++) {
         await new Promise((r) => setTimeout(r, 3000));
-        try { const e = await json('/estado'); falhas = 0; mostrarGasto(e.gasto); if (!e.ocupado) return e.historico[e.historico.length - 1]; } catch (e) { falhas++; }
+        try { const e = await json('/estado'); falhas = 0; mostrarGasto(e.gasto); if (!e.ocupado) { const h = e.historico[e.historico.length - 1]; return h && { ...h, emissao: e.emissao }; } } catch (e) { falhas++; }
       }
       return null;
     }
@@ -450,6 +563,7 @@ window.AriaApp = (function () {
       try {
         const e = await json('/estado'); mostrarGasto(e.gasto); mostrarPagamentos(e.pagamentos);
         if (!conversa.children.length) e.historico.forEach((h) => { if (!h.texto) return; bolha('eu', h.texto); bolha('ia', h.resposta || '(sem resposta)'); linhaCusto(h.custo); });
+        if (e.emissao && !ocupado) mostrarEmissao(e.emissao);   // documento que ficou esperando a confirmação
         if (!e.claude) dizerStatus('Falta a chave do Claude no servidor.');
         else if (e.disco) dizerStatus(`Atenção: o disco do servidor está ${e.disco}% cheio.`);
       } catch (e) { dizerStatus(e.status ? e.message : 'Sem conexão com o servidor da Aria.'); }

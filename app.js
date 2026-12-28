@@ -5589,7 +5589,7 @@ function onTipoProcessoChange(tipo, skipValor = false) {
   } else if (tipo === 'Atualização de Documento de Identificação') {
     camposEl.innerHTML = buildCamposAtualizacaoDoc();
   } else if (tipo === 'Guia de Tráfego') {
-    camposEl.innerHTML = buildCamposGuia(armasOpts, clienteId);
+    camposEl.innerHTML = buildCamposGuia(armasOptsComCalibre(_processoArmasCache), clienteId); // V6.37: com o calibre
   } else if (tipo === 'Alteração de Endereço') {
     camposEl.innerHTML = buildCamposAlteracaoEndereco(clienteId);
   } else if (tipo === 'Inclusão de Atividade') {
@@ -5912,7 +5912,7 @@ function buildCamposMudancaAcervo(categoriasCliente = []) {
   </div>`;
 }
 
-// Opções de arma com o calibre (usado na Mudança de Acervo). O valor é o mesmo das outras listas.
+// Opções de arma com o calibre (usado na Mudança de Acervo e na Guia de Tráfego). O valor é o mesmo das outras listas.
 function armasOptsComCalibre(armas) {
   return (armas || []).map(a => `<option value="${a.id}|${esc(a.AtividadeCadastrada||'')}|${esc(a.Marca||'')}|${esc(a.Modelo||'')}">${a.Especie ? esc(a.Especie)+' · ' : ''}${esc(a.Marca||'')} ${esc(a.Modelo||'')}${a.Calibre ? ' · Cal. '+esc(a.Calibre) : ''}${a.NumeroSerie ? ' ('+esc(a.NumeroSerie)+')' : ''} — ${esc(a.AtividadeCadastrada||'')}</option>`).join('');
 }
@@ -6870,6 +6870,37 @@ async function gerarDSA(usarComprador) {
   } else gerar(false);
 }
 
+// V6.37: a cópia do documento do procurador (2ª página da Procuração) não fica mais no endereço do site.
+// Ela é guardada na pasta de dados do OneDrive, que só abre para quem está logado.
+async function _docProcurador() {
+  const d = await App.graph.lerRecente('procurador_doc', 3600000);
+  return d && d.conteudo ? d : null;
+}
+function _urlPdfBase64(b64) {
+  const bytes = Uint8Array.from(atob(b64), ch => ch.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+  setTimeout(() => URL.revokeObjectURL(url), 1800000);
+  return url;
+}
+// Devolve o trecho da 2ª página; '' = gerar sem ela; null = a pessoa desistiu.
+async function _paginaDocProcurador() {
+  const d = await _docProcurador();
+  if (!d) {
+    hideLoading();
+    const ok = await confirmarModal({
+      titulo: 'Falta o documento do procurador',
+      mensagem: 'A cópia do documento do procurador, que vai na segunda página, ainda não foi guardada. Matheus ou Simone podem guardar em Configurações → Documento do procurador. Quer gerar só a primeira página?',
+      okLabel: 'Gerar só a primeira página', okCor: '#d97706', icone: 'bi-exclamation-triangle',
+    });
+    if (!ok) return null;
+    showLoading();
+    return '';
+  }
+  return `<div style="page-break-before:always;page-break-after:avoid;margin:0;padding:0;overflow:hidden">
+          <embed src="${_urlPdfBase64(d.conteudo)}" type="application/pdf" width="100%" height="1050px" style="border:none;display:block" />
+        </div>`;
+}
+
 async function gerarProcuracao() {
   const p = window._processoDetalhe;
   if (!p) return;
@@ -6884,6 +6915,8 @@ async function gerarProcuracao() {
     if (!ok) return;
     showLoading();
     try {
+      const pagDoc = await _paginaDocProcurador();
+      if (pagDoc === null) return;
       const d = d0;
       const endFmt = [d.end, d.num ? `n° ${d.num}` : '', d.compl, d.bairro, d.cidade, d.uf, d.cep ? `CEP ${d.cep}` : ''].filter(Boolean).join(', ');
       const hoje = hojeISO();
@@ -6903,9 +6936,7 @@ async function gerarProcuracao() {
         elencadas, exclusivamente, sendo vedado seu substabelecimento.</p>
         <p style="text-align:center;margin-top:48px">${esc(d.cidade)}${d.uf ? '/' + esc(d.uf) : ''}, ${dataPorExtenso(hoje)}</p>
         <div class="assinatura"><div class="assinatura-linha"></div><div><strong>${esc(d.nome)}</strong></div></div>
-        <div style="page-break-before:always;page-break-after:avoid;margin:0;padding:0;overflow:hidden">
-          <embed src="procuracao-doc.pdf" type="application/pdf" width="100%" height="1050px" style="border:none;display:block" />
-        </div>`;
+        ${pagDoc}`;
       imprimirDocumento(html, 'Procuração', '@page{margin:0}');
     } catch(e) { toast(e.message, 'error'); } finally { hideLoading(); }
   };
@@ -7377,6 +7408,8 @@ async function _gerarProcuracaoCliente(c, usarEnd2) {
   if (!await avisoDadosFaltando('a Procuração', _camposDocPessoa(d0, 'Cliente', { ufRG: true, nacionalidade: d0.nacionalidade }))) return;
   showLoading();
   try {
+    const pagDoc = await _paginaDocProcurador();
+    if (pagDoc === null) return;
     const d = d0;
     const endFmt = [d.end, d.num ? `n° ${d.num}` : '', d.compl, d.bairro, d.cidade, d.uf, d.cep ? `CEP ${d.cep}` : ''].filter(Boolean).join(', ');
     const hoje = hojeISO();
@@ -7396,9 +7429,7 @@ async function _gerarProcuracaoCliente(c, usarEnd2) {
       elencadas, exclusivamente, sendo vedado seu substabelecimento.</p>
       <p style="text-align:center;margin-top:48px">${esc(d.cidade)}${d.uf ? '/' + esc(d.uf) : ''}, ${dataPorExtenso(hoje)}</p>
       <div class="assinatura"><div class="assinatura-linha"></div><div><strong>${esc(d.nome)}</strong></div></div>
-      <div style="page-break-before:always;page-break-after:avoid;margin:0;padding:0;overflow:hidden">
-        <embed src="procuracao-doc.pdf" type="application/pdf" width="100%" height="1050px" style="border:none;display:block" />
-      </div>`;
+      ${pagDoc}`;
     imprimirDocumento(html, 'Procuração', '@page{margin:0}');
   } finally { hideLoading(); }
 }
@@ -12259,6 +12290,8 @@ async function renderConfiguracoes(view) {
   if (view === 'painel') return renderConfigPainel();
   if (view === 'informativos') return renderConfigInformativos();
   if (view === 'diagnostico') return renderConfigDiagnostico();
+  if (view === 'contatos-whatsapp') return renderConfigContatosWhats();
+  if (view === 'doc-procurador') return renderConfigDocProcurador();
 
   const el = document.getElementById('page-content');
   el.innerHTML = `
@@ -12268,6 +12301,13 @@ async function renderConfiguracoes(view) {
           <i class="bi bi-whatsapp" style="font-size:36px;color:#25D366"></i>
           <h3 style="margin:12px 0 6px;font-size:16px">Mensagens de WhatsApp</h3>
           <p style="font-size:13px;color:var(--text-muted);margin:0">Editar as mensagens automáticas enviadas aos clientes.</p>
+        </div>
+      </div>
+      <div class="card" style="cursor:pointer" onclick="renderConfiguracoes('contatos-whatsapp')" id="cfg-card-contatos-whatsapp">
+        <div class="card-body" style="text-align:center;padding:28px 16px">
+          <i class="bi bi-person-lines-fill" style="font-size:36px;color:#0d9488"></i>
+          <h3 style="margin:12px 0 6px;font-size:16px">WhatsApp dos clientes</h3>
+          <p style="font-size:13px;color:var(--text-muted);margin:0">Lista em ordem alfabética com a foto e o número vinculado a cada cliente.</p>
         </div>
       </div>
       <div class="card" style="cursor:pointer" onclick="renderConfiguracoes('extras')">
@@ -12340,6 +12380,13 @@ async function renderConfiguracoes(view) {
           <p style="font-size:13px;color:var(--text-muted);margin:0">Quando e onde o sistema demorou para carregar, por usuário, arquivo e hora do dia.</p>
         </div>
       </div>
+      <div class="card" style="cursor:pointer" onclick="renderConfiguracoes('doc-procurador')" id="cfg-card-doc-procurador">
+        <div class="card-body" style="text-align:center;padding:28px 16px">
+          <i class="bi bi-shield-lock" style="font-size:36px;color:#475569"></i>
+          <h3 style="margin:12px 0 6px;font-size:16px">Documento do procurador</h3>
+          <p style="font-size:13px;color:var(--text-muted);margin:0">Cópia do documento que vai na segunda página da Procuração, guardada em local protegido.</p>
+        </div>
+      </div>
       <div class="card" style="cursor:pointer" onclick="renderConfiguracoes('informativos')" id="cfg-card-informativos">
         <div class="card-body" style="text-align:center;padding:28px 16px">
           <i class="bi bi-megaphone-fill" style="font-size:36px;color:#1d4ed8"></i>
@@ -12348,6 +12395,158 @@ async function renderConfiguracoes(view) {
         </div>
       </div>
     </div>`;
+}
+
+// ============================================================
+// V6.37: DOCUMENTO DO PROCURADOR (2ª página da Procuração), guardado na pasta de dados do OneDrive
+// ============================================================
+async function renderConfigDocProcurador() {
+  const el = document.getElementById('page-content');
+  showLoading();
+  let d = null, erro = '';
+  try { App.graph.invalidarRecente('procurador_doc'); d = await _docProcurador(); }
+  catch (e) { erro = e.message; } finally { hideLoading(); }
+  if (window._configView !== 'doc-procurador') return; // trocou de tela enquanto carregava
+  const situacao = erro
+    ? `<p style="color:#b91c1c;font-size:13.5px;margin:0 0 16px"><i class="bi bi-exclamation-triangle me-1"></i>Não consegui ler agora: ${esc(erro)}</p>`
+    : d ? `<p style="color:#15803d;font-size:13.5px;margin:0 0 16px"><i class="bi bi-check-circle-fill me-1"></i>Guardado: <strong>${esc(d.nome || 'documento.pdf')}</strong>${d.em ? ` em ${fmtDate(d.em)}` : ''}${d.por ? ` por ${esc(d.por)}` : ''}</p>`
+        : `<p style="color:#b45309;font-size:13.5px;margin:0 0 16px"><i class="bi bi-exclamation-triangle-fill me-1"></i>Nenhum documento guardado. Enquanto isso, a Procuração sai só com a primeira página.</p>`;
+  el.innerHTML = `
+    <button class="btn btn-outline btn-sm" style="margin-bottom:14px" onclick="renderConfiguracoes('menu')"><i class="bi bi-arrow-left me-1"></i>Voltar</button>
+    <div class="card" style="max-width:620px"><div class="card-body" style="padding:22px">
+      <h3 style="margin:0 0 8px;font-size:16px"><i class="bi bi-shield-lock me-2"></i>Documento do procurador</h3>
+      <p style="font-size:13px;color:var(--text-muted);margin:0 0 14px">Esta cópia vai na segunda página da Procuração. Ela fica na pasta de dados do sistema, que só abre para quem está logado.</p>
+      ${situacao}
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        ${d ? '<button class="btn btn-outline btn-sm" id="docproc-ver"><i class="bi bi-eye me-1"></i>Ver</button>' : ''}
+        <label class="btn btn-primary btn-sm" style="cursor:pointer;margin:0"><i class="bi bi-upload me-1"></i>${d ? 'Trocar o arquivo' : 'Escolher o arquivo (PDF)'}
+          <input type="file" id="docproc-arq" accept="application/pdf,.pdf" style="display:none" onchange="salvarDocProcurador(this)"></label>
+      </div>
+    </div></div>`;
+  if (d) document.getElementById('docproc-ver').onclick = () => window.open(_urlPdfBase64(d.conteudo), '_blank');
+}
+
+async function salvarDocProcurador(campo) {
+  const f = campo.files && campo.files[0];
+  campo.value = '';
+  if (!f || !isAdminUser()) return;
+  if (f.size > 3 * 1024 * 1024) return toast('O arquivo passa de 3 MB. Escolha um PDF menor.', 'error');
+  showLoading();
+  try {
+    const conteudo = await waFileParaBase64(f);
+    if (!String(conteudo || '').startsWith('JVBERi')) throw new Error('Este arquivo não é um PDF.');
+    await App.graph._writeFile('procurador_doc', { nome: f.name, em: hojeISO(), por: getCurrentUserName(), conteudo });
+    toast('Documento guardado em local protegido.', 'success');
+    await renderConfigDocProcurador();
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
+}
+
+// ============================================================
+// V6.37: WHATSAPP DOS CLIENTES — nome, número vinculado e foto (página de Configurações)
+// Segue a mesma regra da página do WhatsApp: vale o celular do cadastro, os vínculos feitos à mão
+// somam, e número desvinculado (ou ligado a outro cadastro) não conta.
+// ============================================================
+function _numerosWhatsCliente(c, vinculos, chats) {
+  const de = k => { const v = k && vinculos[k]; return typeof v === 'string' ? { tipo: 'cliente', id: v } : (v || null); };
+  const meu = v => !!v && v.tipo === 'cliente' && String(v.id) === String(c.id);
+  const out = [], dig = String(c.Celular || '').replace(/\D/g, ''), chaveCad = waChaveTel(dig), v = de(chaveCad);
+  const cheio = dig.length >= 10 ? (dig.startsWith('55') && dig.length >= 12 ? dig : '55' + dig) : dig;
+  if (chaveCad) {
+    const fora = !!v && !meu(v);
+    out.push({ texto: waFmtDigits(cheio), fone: cheio, origem: fora ? (v.tipo === 'nenhum' ? 'desvinculado' : 'de outro cadastro') : 'cadastro', fora,
+      jids: fora ? [] : _jidsCandidatosCliente({ id: c.id, Celular: c.Celular }, chats, {}) });
+  }
+  Object.keys(vinculos).filter(k => k !== chaveCad && meu(de(k))).forEach(k => {
+    const ch = (chats || []).filter(x => !waEhGrupo(x) && waChaveDeChat(x) === k);
+    const com = ch.find(x => x.phone) || ch.find(x => !String(x.jid).includes('@lid'));
+    const fone = com ? String(com.phone || String(com.jid).split('@')[0]).replace(/\D/g, '') : '';
+    out.push({ texto: fone ? waFmtDigits(fone) : `final ${k.slice(0, 4)}-${k.slice(4)}`, fone, origem: 'vínculo manual', fora: false, jids: ch.map(x => x.jid) });
+  });
+  return out;
+}
+
+async function renderConfigContatosWhats() {
+  const el = document.getElementById('page-content');
+  showLoading();
+  let clientes = [], vinculos = {}, chats = [], semServidor = false;
+  try {
+    const [cs, v, ch] = await Promise.all([
+      App.getClientes(),
+      App.graph._readFile('whatsapp_vinculos').catch(() => ({})),
+      CONFIG.waGatewayUrl ? waApi('/chats').then(r => r.chats || []).catch(() => null) : null,
+    ]);
+    clientes = cs || []; vinculos = (v && !Array.isArray(v) && typeof v === 'object') ? v : {};
+    semServidor = !ch; chats = ch || (window._wa && window._wa.chats) || [];
+  } catch (e) { el.innerHTML = `<div class="empty-state"><i class="bi bi-exclamation-triangle"></i><p>${esc(e.message)}</p></div>`; return; }
+  finally { hideLoading(); }
+  if (window._configView !== 'contatos-whatsapp') return; // trocou de tela enquanto carregava
+
+  const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const lista = clientes.slice().sort((a, b) => String(a.Title || '').trim().localeCompare(String(b.Title || '').trim(), 'pt-BR'))
+    .map(c => { const nums = _numerosWhatsCliente(c, vinculos, chats); return { c, nums, tem: nums.some(n => !n.fora), busca: norm(c.Title + ' ' + (c.Apelido || '')), dig: nums.map(n => n.fone).join(' ') }; });
+  const cor = { cadastro: 'badge-gray', 'vínculo manual': 'badge-blue' };
+  const linhas = lista.map(({ c, nums }, i) => `<tr data-i="${i}">
+      <td style="width:56px"><div class="cw-foto" style="width:40px;height:40px;border-radius:50%;background:#e2e8f0;color:#475569;display:flex;align-items:center;justify-content:center;font-weight:600;overflow:hidden">${esc(waInicial(c.Title))}</div></td>
+      <td><a href="javascript:void 0" onclick="navigate('clientes/perfil',{id:'${escJs(String(c.id))}'})">${esc(c.Title || '—')}</a>${isClienteInativo(c) ? ' <span class="badge badge-gray">Inativo</span>' : ''}</td>
+      <td>${nums.length ? nums.map(n => `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0">
+          ${n.fone && !n.fora ? `<a href="javascript:void 0" onclick="abrirConversaWhatsAppCliente('${escJs(n.fone)}')" title="Abrir a conversa" style="white-space:nowrap">${esc(n.texto)}</a>` : `<span style="white-space:nowrap;${n.fora ? 'text-decoration:line-through;color:var(--text-muted)' : ''}">${esc(n.texto)}</span>`}
+          <span class="badge ${cor[n.origem] || 'badge-orange'}">${esc(n.origem)}</span></div>`).join('') : '<span style="color:var(--text-muted)">Sem número</span>'}</td>
+    </tr>`).join('');
+  el.innerHTML = `
+    <button class="btn btn-ghost btn-sm" style="margin-bottom:12px" onclick="renderConfiguracoes('menu')"><i class="bi bi-arrow-left me-1"></i>Voltar às Configurações</button>
+    <div class="card">
+      <div class="card-header" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+        <h3 style="margin:0"><i class="bi bi-person-lines-fill me-2"></i>WhatsApp dos clientes</h3>
+        <span id="cw-conta" style="font-size:13px;color:var(--text-muted)"></span>
+        <label class="checkbox-item" style="margin:0 0 0 auto;font-size:13px"><input type="checkbox" id="cw-inativos"> Mostrar inativos</label>
+        <input id="cw-busca" placeholder="Buscar nome ou número" aria-label="Buscar nome ou número" style="width:240px;max-width:100%">
+      </div>
+      ${semServidor ? '<div style="padding:10px 16px;font-size:13px;background:#fff7ed;color:#9a3412">O servidor do WhatsApp não respondeu: as fotos podem não aparecer, e números vinculados à mão podem mostrar só o final.</div>' : ''}
+      <div class="card-body" style="padding:0"><div class="table-wrapper"><table><thead><tr><th></th><th>Cliente</th><th>WhatsApp vinculado</th></tr></thead><tbody id="cw-corpo">${linhas}</tbody></table></div>
+        <div id="cw-vazio" class="empty-state" style="padding:24px;display:none"><i class="bi bi-search"></i><p>Nenhum cliente encontrado.</p></div></div>
+    </div>`;
+
+  const trs = [...document.querySelectorAll('#cw-corpo tr')], busca = document.getElementById('cw-busca'), inativos = document.getElementById('cw-inativos');
+  const filtrar = () => {
+    const t = norm(busca.value.trim()), d = t.replace(/\D/g, ''); let n = 0, com = 0;
+    lista.forEach((x, i) => {
+      const ok = (inativos.checked || !isClienteInativo(x.c)) && (!t || x.busca.includes(t) || (d.length >= 3 && x.dig.includes(d)));
+      trs[i].style.display = ok ? '' : 'none'; if (ok) { n++; if (x.tem) com++; }
+    });
+    document.getElementById('cw-conta').textContent = `${n} cliente${n === 1 ? '' : 's'} · ${com} com WhatsApp vinculado · ${n - com} sem`;
+    document.getElementById('cw-vazio').style.display = n ? 'none' : '';
+  };
+  busca.oninput = filtrar; inativos.onchange = filtrar; filtrar();
+
+  // Fotos: só das linhas que aparecem na tela e no máximo 2 por vez, para não sobrecarregar o WhatsApp.
+  if (semServidor || typeof IntersectionObserver === 'undefined') return;
+  const cache = window._fotoWhatsLista = window._fotoWhatsLista || {}, fila = []; let ativos = 0;
+  const corpo = document.getElementById('cw-corpo'), visiveis = new Set();
+  const por = (i, url) => { const f = trs[i].querySelector('.cw-foto'); if (!url || !f) return; const im = new Image(); im.alt = ''; im.style.cssText = 'width:100%;height:100%;object-fit:cover'; im.onload = () => f.replaceChildren(im); im.src = url; };
+  const andar = async () => {
+    if (ativos >= 2 || !fila.length || !corpo.isConnected) return;
+    const i = fila.shift(); if (!visiveis.has(i)) return andar(); // já rolou para longe: busca quando voltar
+    olho.unobserve(trs[i]); ativos++;
+    let url = '', falhou = false;
+    for (const jid of [...new Set(lista[i].nums.flatMap(n => n.jids))]) {
+      try { const r = await waApi('/avatar?jid=' + encodeURIComponent(jid)); if (r && r.url) { url = r.url; break; } } catch (e) { falhou = true; }
+    }
+    if (url || !falhou) cache[lista[i].c.id] = url;
+    por(i, url); ativos--; andar();
+  };
+  const olho = new IntersectionObserver(es => {
+    es.forEach(e => {
+      const i = Number(e.target.dataset.i);
+      if (!e.isIntersecting) { visiveis.delete(i); return; }
+      visiveis.add(i);
+      const id = lista[i].c.id;
+      if (cache[id] !== undefined) { por(i, cache[id]); olho.unobserve(e.target); return; }
+      if (!lista[i].nums.some(n => n.jids.length)) { olho.unobserve(e.target); return; }
+      if (!fila.includes(i)) fila.push(i);
+    });
+    andar(); andar();
+  }, { rootMargin: '80px' });
+  trs.forEach(tr => olho.observe(tr));
 }
 
 // ============================================================
@@ -19549,8 +19748,11 @@ async function renderOrcamentos() {
         const lbl = st === 'devedor'      ? { c:'badge-red',    t:'Devedor' }
                   : st === 'pago_parcial' ? { c:'badge-orange', t:'Pago Parcial' }
                   :                         { c:'badge-gray',   t:'Em aberto' };
+        // V6.37: sino em quem tem Aviso Futuro marcado
+        const txtAviso = o.dataAvisoFuturo ? `Aviso Futuro em ${fmtDate(o.dataAvisoFuturo)}` : 'Aviso Futuro sem data';
+        const sino = o.avisoFuturo ? ` <i class="bi bi-bell-fill" style="color:#7c3aed" role="img" title="${txtAviso}" aria-label="${txtAviso}"></i>` : '';
         return `<tr style="cursor:pointer" onclick="abrirPagamentoOrcamento('${o.id}')">
-          <td style="white-space:nowrap;font-weight:600">${esc(o.numero||'—')}</td>
+          <td style="white-space:nowrap;font-weight:600">${esc(o.numero||'—')}${sino}</td>
           <td style="white-space:nowrap">${fmtDate(o.data)}</td>
           <td>${esc(o.clienteNome||'—')}</td>
           <td style="white-space:nowrap;font-weight:700;color:#b45309">${fmtMoeda(o.total)}</td>
@@ -19729,11 +19931,63 @@ async function abrirPagamentoOrcamento(orcId) {
         <div style="font-size:13px;font-weight:600;margin-bottom:4px">${esc(orc.clienteNome||'')}</div>
         <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px">${itensTxt}</div>
         <div style="font-weight:700;margin-bottom:16px;padding-bottom:10px;border-bottom:1px solid var(--border)">Total: ${fmtMoeda(totalSemCredito)}</div>
+        ${avisoFuturoOrcHTML(orc)}
         ${corpo}
       </div>
     </div>`;
   document.body.appendChild(modal);
   if (!(pg && pg.modalidade === 'parcelado')) { recalcPagOrc(pfx); onFormaPagOrcChange(pfx); }
+}
+
+// V6.37: Aviso Futuro dentro da janela do orçamento (mesmos campos do formulário de orçamento)
+function avisoFuturoOrcHTML(orc) {
+  const id = escJs(String(orc.id)), on = !!orc.avisoFuturo, data = on ? String(orc.dataAvisoFuturo || '') : '';
+  return `<div id="pag-aviso-box" data-antes="${on ? '1' : ''}|${esc(data)}" style="border:1px solid var(--border);border-radius:8px;padding:10px 14px;margin-bottom:14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <label class="checkbox-item" style="margin:0;font-weight:600"><input type="checkbox" id="pag-aviso-chk" ${on ? 'checked' : ''} onchange="onAvisoFuturoOrc(true)"> <i class="bi bi-bell me-1" style="color:#7c3aed"></i>Aviso Futuro</label>
+      <span id="pag-aviso-wrap" style="display:${on ? 'inline-flex' : 'none'};align-items:center;gap:8px">
+        <label for="pag-aviso-data" style="font-size:13px;margin:0;font-weight:400">Avisar o cliente em</label>
+        <input type="date" id="pag-aviso-data" value="${esc(data)}" style="width:160px" onchange="onAvisoFuturoOrc()">
+      </span>
+      <button type="button" id="pag-aviso-salvar" class="btn btn-primary btn-sm" style="display:none;margin-left:auto" onclick="salvarAvisoFuturoOrc('${id}')"><i class="bi bi-floppy me-1"></i>Salvar aviso</button>
+    </div>`;
+}
+// O que está marcado na janela. "mudou" = diferente do que estava salvo quando abriu.
+function _lerAvisoFuturoOrc() {
+  const box = document.getElementById('pag-aviso-box'); if (!box) return null;
+  const on = document.getElementById('pag-aviso-chk').checked, data = on ? document.getElementById('pag-aviso-data').value : '';
+  return { on, data, mudou: `${on ? '1' : ''}|${data}` !== box.dataset.antes };
+}
+function onAvisoFuturoOrc(focar) {
+  const a = _lerAvisoFuturoOrc(); if (!a) return;
+  document.getElementById('pag-aviso-wrap').style.display = a.on ? 'inline-flex' : 'none';
+  document.getElementById('pag-aviso-salvar').style.display = a.mudou ? '' : 'none';
+  if (focar && a.on) document.getElementById('pag-aviso-data').focus();
+}
+// Grava só se mudou. Devolve false quando falta a data (aí nada é salvo).
+async function gravarAvisoFuturoOrc(orcId) {
+  const a = _lerAvisoFuturoOrc(); if (!a || !a.mudou) return true;
+  if (a.on && !a.data) { toast('Informe a data do Aviso Futuro.', 'warning'); document.getElementById('pag-aviso-data')?.focus(); return false; }
+  let orc = null;
+  await App.graph.alterarArquivo('orcamentos', itens => {
+    const lista = Array.isArray(itens) ? itens : [];
+    orc = lista.find(o => String(o.id) === String(orcId));
+    if (!orc) throw new Error('Orçamento não encontrado.');
+    if (a.on) { orc.avisoFuturo = true; orc.dataAvisoFuturo = a.data; }
+    else { delete orc.avisoFuturo; delete orc.dataAvisoFuturo; }
+    return lista;
+  });
+  const box = document.getElementById('pag-aviso-box'); if (box) box.dataset.antes = `${a.on ? '1' : ''}|${a.data}`;
+  if (orc.clienteId) registrarHistCliente(orc.clienteId, `Orçamento ${orc.numero || ''} — Aviso Futuro ${a.on ? 'para ' + fmtDate(a.data) : 'retirado'}`.replace('  ', ' '), '');
+  return true;
+}
+async function salvarAvisoFuturoOrc(orcId) {
+  showLoading();
+  try {
+    if (!(await gravarAvisoFuturoOrc(orcId))) return;
+    document.getElementById('modal-pag-orc')?.remove();
+    toast('Aviso Futuro salvo.', 'success');
+    await _refreshAposPagamentoOrc();
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
 
 // Mostra/esconde o campo de valor do crédito no modal de pagamento e recalcula o total
@@ -19806,6 +20060,7 @@ async function salvarPagamentoOrcamentoModal(orcId) {
 
   showLoading();
   try {
+    if (!(await gravarAvisoFuturoOrc(orcId))) return; // V6.37: aviso marcado e ainda não salvo vai junto
     const lista = await App.graph._readFile('orcamentos').catch(() => []);
     const arr = Array.isArray(lista) ? lista : [];
     const idx = arr.findIndex(o => String(o.id) === String(orcId));
@@ -19829,6 +20084,7 @@ async function salvarPagamentoOrcamentoModal(orcId) {
 async function salvarParcelasOrcamento(orcId) {
   showLoading();
   try {
+    if (!(await gravarAvisoFuturoOrc(orcId))) return; // V6.37
     const lista = await App.graph._readFile('orcamentos').catch(() => []);
     const arr = Array.isArray(lista) ? lista : [];
     const idx = arr.findIndex(o => String(o.id) === String(orcId));
@@ -20933,7 +21189,7 @@ async function abrirCascataDemanda(demandaId, itemIdx) {
     const idsRenov = docsRenovPendentes(item, d, processos);
     const docsAll = idsRenov.length ? await App.getDocumentos() : [];
     const docsRenov = idsRenov.map(id => docsAll.find(x => String(x.id) === id)).filter(Boolean).slice(0, restantes);
-    const armaOpts = armas.map(a => `<option value="${a.id}|${esc(a.AtividadeCadastrada||'')}|${esc(a.Marca||'')}|${esc(a.Modelo||'')}">${a.Especie ? esc(a.Especie)+' · ' : ''}${esc(a.Marca||'')} ${esc(a.Modelo||'')}${a.NumeroSerie ? ' ('+esc(a.NumeroSerie)+')' : ''} — ${esc(a.AtividadeCadastrada||'')}</option>`).join('');
+    const armaOpts = armasOptsComCalibre(armas); // V6.37: com o calibre
     const clubeOpts = (window._clubesCadastrados || []).slice().sort((a,b)=>(a.Title||'').localeCompare(b.Title||'','pt-BR')).map(cl => `<option value="${cl.id}">${esc(cl.Title)}</option>`).join('');
     const endOrigemOpts = buildEndOrigemGuiaOpts();
     const endClienteOpts = buildEndClienteOpts();
@@ -21276,7 +21532,7 @@ async function abrirCascataGuiasCriadas(guiaIds, clienteId) {
     const armaOptsFor = (sel) => armas.map(a => {
       const val = `${a.id}|${esc(a.AtividadeCadastrada || '')}|${esc(a.Marca || '')}|${esc(a.Modelo || '')}`;
       const selected = (String(sel || '').split('|')[0] === String(a.id)) ? 'selected' : '';
-      return `<option value="${val}" ${selected}>${a.Especie ? esc(a.Especie) + ' · ' : ''}${esc(a.Marca || '')} ${esc(a.Modelo || '')}${a.NumeroSerie ? ' (' + esc(a.NumeroSerie) + ')' : ''} — ${esc(a.AtividadeCadastrada || '')}</option>`;
+      return `<option value="${val}" ${selected}>${a.Especie ? esc(a.Especie) + ' · ' : ''}${esc(a.Marca || '')} ${esc(a.Modelo || '')}${a.Calibre ? ' · Cal. ' + esc(a.Calibre) : ''}${a.NumeroSerie ? ' (' + esc(a.NumeroSerie) + ')' : ''} — ${esc(a.AtividadeCadastrada || '')}</option>`;
     }).join('');
     const rowHTML = (r, armaVal) => `
       <div style="border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:10px">
