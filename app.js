@@ -4940,6 +4940,26 @@ function _getUltimoRegistroISO(p) {
   } catch(e) { return ''; }
 }
 
+// Caixa "GRU Paga" marcada (ou pagamento já registrado no histórico, que é como o detalhe do processo mostra).
+function gruPagaMarcada(p) {
+  if (p.GruPaga) return true;
+  try { return JSON.parse(p.HistoricoStatus || '[]').some(h => String((h && h.status) || '').startsWith('Pagamento GRU')); } catch (e) { return false; }
+}
+// V6.40: entra na consulta só quem está em andamento na PF, com a GRU paga. Os tipos que não têm GRU
+// (não existe a caixa para marcar) continuam aparecendo. Quem está com o status Restituído fica de fora.
+function processoEntraNaConsulta(p, hojeIso) {
+  if (!STATUS_CONSULTA.includes(p.Status)) return false;
+  if (!processoSemGRU(p) && !gruPagaMarcada(p)) return false;
+  const ult = _getUltimoRegistroISO(p);
+  return !ult || ult < hojeIso;
+}
+// Junta os processos do mesmo cliente, sem mudar a ordem escolhida: o grupo entra na posição do seu 1º processo.
+function _consultaAgrupar(lista) {
+  const grupos = new Map();
+  lista.forEach(p => { const k = p.ClienteId ? 'i' + p.ClienteId : 'n' + (p.ClienteNome || ''); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(p); });
+  return [...grupos.values()];
+}
+
 async function renderConsultaProcessos() {
   document.getElementById('page-title').textContent = 'Consulta de Processos';
   const [processos, clientes] = await Promise.all([App.getProcessos(), App.getClientes()]);
@@ -4949,14 +4969,7 @@ async function renderConsultaProcessos() {
   const hoje = new Date(); hoje.setHours(0,0,0,0);
   const hojeISO = hoje.toISOString().split('T')[0];
 
-  const lista = processos.filter(p => {
-    if (STATUS_FECHADOS.includes(p.Status)) return false;
-    const statusOk = STATUS_CONSULTA.includes(p.Status) || p.Restituido;
-    if (!statusOk) return false;
-    const ultISO = _getUltimoRegistroISO(p);
-    if (!ultISO) return true;
-    return ultISO < hojeISO;
-  });
+  const lista = processos.filter(p => processoEntraNaConsulta(p, hojeISO));
 
   if (!window._consultaSortCol) window._consultaSortCol = 'ultReg';
   if (!window._consultaSortDir) window._consultaSortDir = 'asc';
@@ -4977,14 +4990,12 @@ async function renderConsultaProcessos() {
         vb = (clienteMap[String(b.ClienteId)]?.VerificacaoEtapas === 'Sim') ? '1' : '0';
       }
       else { va = ''; vb = ''; }
-      if (va < vb) return -d;
-      if (va > vb) return d;
-      return 0;
+      return String(va).localeCompare(String(vb), 'pt-BR') * d;
     });
   }
 
-  const listaSorted = sortLista(lista, window._consultaSortCol, window._consultaSortDir);
-  window._consultaListaAtual = listaSorted;
+  const grupos = _consultaAgrupar(sortLista(lista, window._consultaSortCol, window._consultaSortDir));
+  window._consultaListaAtual = grupos.flat();
 
   const el = document.getElementById('page-content');
 
@@ -5002,13 +5013,15 @@ async function renderConsultaProcessos() {
   el.innerHTML = `
     <div class="card">
       <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
-        <h3><i class="bi bi-search me-2"></i>Processos pendentes de registro (${lista.length})</h3>
+        <h3><i class="bi bi-search me-2"></i>Processos pendentes de registro (${lista.length}) <span style="font-weight:400;font-size:12.5px;color:var(--text-muted)">· ${grupos.length} cliente(s)</span></h3>
         <button class="btn btn-outline btn-sm" onclick="imprimirConsultaProcessos()" title="Imprimir / salvar em PDF a lista atual"><i class="bi bi-printer me-1"></i>Imprimir PDF</button>
       </div>
       <div class="table-wrapper">
         <table>
           <thead><tr>
             ${thSort('cliente','Cliente')}
+            <th style="white-space:nowrap">CPF e Senha GOV</th>
+            ${thSort('2fa','2FA')}
             ${thSort('tipo','Tipo de Processo')}
             <th>Identificação</th>
             ${thSort('protocolo','Protocolo')}
@@ -5016,31 +5029,38 @@ async function renderConsultaProcessos() {
             ${thSort('resp','Responsável')}
             ${thSort('ultReg','Último Registro')}
             ${thSort('status','Status')}
-            ${thSort('2fa','2FA')}
             <th>Ações</th>
           </tr></thead>
           <tbody>
-            ${listaSorted.map(p => {
+            ${grupos.map(g => g.map((p, k) => {
               const b = statusBadge(p.Status);
               const ultReg = _getUltimoRegistro(p);
-              const cli = clienteMap[String(p.ClienteId)];
-              const tem2fa = cli?.VerificacaoEtapas === 'Sim';
               const _info = infoArmaLocalProcesso(p);
-              return `<tr style="cursor:pointer" onclick="navigate('processos/detalhe',{id:'${p.id}'})">
-                <td><strong>${esc(p.ClienteNome||'—')}</strong></td>
-                <td>${esc(p.TipoProcesso||'—')}${p.Restituido ? ' <span class="badge" style="background:#9333ea;color:#fff;font-size:11px"><i class="bi bi-arrow-return-left"></i> Restituído</span>' : ''}</td>
-                <td style="font-size:12px;color:var(--text-muted)">${_info ? esc(_info) : '<span style="color:var(--text-muted)">—</span>'}</td>
-                <td style="font-size:12px">${p.NumeroProtocolo ? esc(p.NumeroProtocolo) : '<span style="color:var(--text-muted)">—</span>'}</td>
-                <td style="font-size:12px;white-space:nowrap">${p.DataProtocoloSistema ? fmtDate(normISO(p.DataProtocoloSistema)) : '<span style="color:var(--text-muted)">—</span>'}</td>
-                <td>${p.Responsavel ? `<span class="badge badge-blue">${esc(p.Responsavel)}</span>` : '<span style="color:var(--text-muted)">—</span>'}</td>
-                <td style="font-size:12px;color:${ultReg ? 'var(--danger)' : 'var(--text-muted)'}"><strong>${ultReg || '—'}</strong></td>
-                <td><span class="badge ${b.cls}">${b.txt}</span>${badgeAtencaoGru(p)}</td>
-                <td>${tem2fa ? '<span class="badge badge-blue" title="Verificação em 2 etapas ativa"><i class="bi bi-shield-lock-fill"></i> 2FA</span>' : '<span style="color:var(--text-muted);font-size:12px">—</span>'}</td>
-                <td onclick="event.stopPropagation()">
+              const borda = k === 0 ? 'border-top:2px solid #cbd5e1;' : '';
+              // Dados do login: uma vez só por cliente, ao lado de todos os processos dele
+              let login = '';
+              if (k === 0) {
+                const cli = clienteMap[String(p.ClienteId)];
+                const tem2fa = cli?.VerificacaoEtapas === 'Sim';
+                const span = `rowspan="${g.length}" onclick="event.stopPropagation()" style="${borda}cursor:default;vertical-align:top;background:#fff"`;
+                const copia = (rot, v) => `<div class="consulta-login" style="display:flex;align-items:center;gap:6px;white-space:nowrap;font-size:12.5px;margin-bottom:3px"><span style="color:var(--text-muted);font-size:11px;width:34px">${rot}</span>${v ? `<span>${esc(v)}</span><button class="btn-copy" style="opacity:1" onclick="copiarCampo(this)" data-val="${esc(v)}" title="Copiar ${rot}"><i class="bi bi-clipboard"></i></button>` : '<span style="color:var(--text-muted)">—</span>'}</div>`;
+                login = `<td ${span}>${cli ? `<a style="cursor:pointer;color:inherit;font-weight:700" title="Abrir o perfil do cliente" onclick="navigate('clientes/perfil',{id:'${cli.id}'})">${esc(p.ClienteNome||'—')}</a>` : `<strong>${esc(p.ClienteNome||'—')}</strong>`}${g.length > 1 ? `<div style="font-size:11.5px;color:var(--text-muted)">${g.length} processos</div>` : ''}</td>
+                <td ${span}>${copia('CPF', cli && cli.CPF)}${copia('Senha', cli && cli.SenhaGOV)}</td>
+                <td ${span}>${tem2fa ? '<span class="badge badge-blue" title="Verificação em 2 etapas ativa"><i class="bi bi-shield-lock-fill"></i> 2FA</span>' : '<span style="color:var(--text-muted);font-size:12px">—</span>'}</td>`;
+              }
+              return `<tr class="consulta-linha" data-id="${esc(String(p.id))}" style="cursor:pointer" onclick="navigate('processos/detalhe',{id:'${p.id}'})">${login}
+                <td style="${borda}">${esc(p.TipoProcesso||'—')}${p.Restituido ? ' <span class="badge" style="background:#f3e8ff;color:#7e22ce;font-size:11px" title="Já foi restituído antes e voltou para análise"><i class="bi bi-arrow-return-left"></i> já foi restituído</span>' : ''}</td>
+                <td style="${borda}font-size:12px;color:var(--text-muted)">${_info ? esc(_info) : '<span style="color:var(--text-muted)">—</span>'}</td>
+                <td style="${borda}font-size:12px">${p.NumeroProtocolo ? esc(p.NumeroProtocolo) : '<span style="color:var(--text-muted)">—</span>'}</td>
+                <td style="${borda}font-size:12px;white-space:nowrap">${p.DataProtocoloSistema ? fmtDate(normISO(p.DataProtocoloSistema)) : '<span style="color:var(--text-muted)">—</span>'}</td>
+                <td style="${borda}">${p.Responsavel ? `<span class="badge badge-blue">${esc(p.Responsavel)}</span>` : '<span style="color:var(--text-muted)">—</span>'}</td>
+                <td style="${borda}font-size:12px;color:${ultReg ? 'var(--danger)' : 'var(--text-muted)'}"><strong>${ultReg || '—'}</strong></td>
+                <td style="${borda}"><span class="badge ${b.cls}">${b.txt}</span>${badgeAtencaoGru(p)}</td>
+                <td style="${borda}" onclick="event.stopPropagation()">
                   <button class="btn btn-outline btn-sm" onclick="navigate('processos/detalhe',{id:'${p.id}'})"><i class="bi bi-eye"></i></button>
                 </td>
               </tr>`;
-            }).join('')}
+            }).join('')).join('')}
           </tbody>
         </table>
       </div>
@@ -5063,7 +5083,7 @@ function imprimirConsultaProcessos() {
   const hoje = new Date().toLocaleDateString('pt-BR');
   const rows = lista.map(p => `<tr>
     <td>${esc(p.ClienteNome||'—')}</td>
-    <td>${esc(p.TipoProcesso||'—')}${p.Restituido ? ' (Restituído)' : ''}</td>
+    <td>${esc(p.TipoProcesso||'—')}${p.Restituido ? ' (já foi restituído)' : ''}</td>
     <td>${esc(infoArmaLocalProcesso(p) || '—')}</td>
     <td>${esc(p.NumeroProtocolo||'—')}</td>
     <td>${p.DataProtocoloSistema ? fmtDate(normISO(p.DataProtocoloSistema)) : '—'}</td>
@@ -23264,7 +23284,7 @@ async function renderConfigInformativos(editarId) {
       <div class="card-header"><h3><i class="bi bi-megaphone-fill me-2" style="color:#1d4ed8"></i>${ed ? 'Editar informativo' : 'Novo informativo'}</h3></div>
       <div class="card-body">
         <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">O informativo aparece logo depois do login de cada usuário (menos de quem escreveu). A pessoa precisa marcar "Li o informativo" para fechar, e a leitura fica registrada aqui.</p>
-        <input id="inf-titulo" placeholder="Título" value="${esc(ed ? ed.titulo || '' : '')}" style="width:100%;margin-bottom:8px" />
+        <input type="text" id="inf-titulo" placeholder="Título" value="${esc(ed ? ed.titulo || '' : '')}" style="width:100%;margin-bottom:8px" />
         <textarea id="inf-texto" rows="6" placeholder="Texto do informativo (pode ficar vazio se houver perguntas)" style="width:100%;box-sizing:border-box;font-family:inherit">${esc(ed ? ed.texto || '' : '')}</textarea>
         <div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border)">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
@@ -23306,7 +23326,7 @@ async function salvarInformativo(id) {
   for (let k = 0; k < perguntas.length; k++) {
     const q = perguntas[k];
     if (!q.enunciado) { toast(`Escreva o enunciado da pergunta ${k + 1}.`, 'warning'); return; }
-    if (q.tipo !== 'texto' && q.opcoes.length < 2) { toast(`A pergunta ${k + 1} precisa de pelo menos 2 opções (uma por linha).`, 'warning'); return; }
+    if (q.tipo !== 'texto' && q.opcoes.length < 2) { toast(`A pergunta ${k + 1} precisa de pelo menos 2 opções diferentes.`, 'warning'); return; }
   }
   const ok = await confirmarModal({ titulo: id ? 'Salvar alterações?' : 'Publicar informativo?', mensagem: id ? 'Quem ainda não leu verá a versão nova.' : 'O informativo aparecerá para todos os usuários no próximo login.', okLabel: id ? 'Salvar' : 'Publicar', icone: 'bi-megaphone' });
   if (!ok) return;
@@ -23360,9 +23380,14 @@ function _infPerguntasEditHtml() {
       <button class="btn btn-ghost btn-sm" title="Descer" onclick="infMoverPergunta(${k},1)" ${k === qs.length - 1 ? 'disabled' : ''}><i class="bi bi-arrow-down"></i></button>
       <button class="btn btn-ghost btn-sm inf-q-remover" title="Remover" style="color:#dc2626" onclick="infRemoverPergunta(${k})"><i class="bi bi-trash"></i></button>
     </div>
-    <input class="inf-q-enunciado" placeholder="Pergunta (ex.: O que achou da nova página do Painel?)" value="${esc(q.enunciado || '')}" style="width:100%;box-sizing:border-box;margin-bottom:6px" />
+    <input type="text" class="inf-q-enunciado" placeholder="Pergunta (ex.: O que achou da nova página do Painel?)" value="${esc(q.enunciado || '')}" style="width:100%;box-sizing:border-box;margin-bottom:6px" />
     ${q.tipo === 'texto' ? '<div style="font-size:11.5px;color:var(--text-muted)">A pessoa escreve a resposta livremente.</div>'
-      : `<textarea class="inf-q-opcoes" rows="${Math.max(3, (q.opcoes || []).length + 1)}" placeholder="Opções — uma por linha" style="width:100%;box-sizing:border-box;font-family:inherit;font-size:13px">${esc((q.opcoes || []).join('\n'))}</textarea>`}
+      : `<div class="inf-q-opcoes">${_infOpcoesNaTela(q).map((o, i, todas) => `<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+          <i class="bi ${q.tipo === 'varias' ? 'bi-square' : 'bi-circle'}" style="color:#94a3b8;font-size:13px"></i>
+          <input type="text" class="inf-q-opcao" placeholder="Opção ${i + 1}" value="${esc(o)}" style="flex:1;min-width:0;margin:0" onkeydown="if(event.key==='Enter'){event.preventDefault();infAddOpcao(${k},${i})}" onpaste="infColarOpcoes(event,${k},${i})" />
+          <button type="button" class="btn btn-ghost btn-sm inf-op-remover" title="Remover esta opção" style="color:#dc2626" onclick="infRemoverOpcao(${k},${i})" ${todas.length <= 2 ? 'disabled' : ''}><i class="bi bi-x-lg"></i></button>
+        </div>`).join('')}
+        <button type="button" class="btn btn-outline btn-sm inf-op-add" onclick="infAddOpcao(${k})"><i class="bi bi-plus-lg me-1"></i>Adicionar opção</button></div>`}
   </div>`).join('');
 }
 // Lê o que está digitado na tela para o estado (antes de redesenhar ou salvar)
@@ -23373,11 +23398,31 @@ function _infColetarPerguntas() {
     q.tipo = div.querySelector('.inf-q-tipo').value;
     q.obrigatoria = div.querySelector('.inf-q-obrig').checked;
     q.enunciado = div.querySelector('.inf-q-enunciado').value.trim();
-    const op = div.querySelector('.inf-q-opcoes');
-    if (op) q.opcoes = [...new Set(op.value.split('\n').map(x => x.trim()).filter(Boolean))];
+    if (div.querySelector('.inf-q-opcoes')) q.opcoes = [...div.querySelectorAll('.inf-q-opcao')].map(x => x.value.trim());   // guarda também as vazias, para não sumirem da tela
   });
   est.perguntas.forEach(q => { if (q.tipo === 'texto') q.opcoes = []; else if (!Array.isArray(q.opcoes)) q.opcoes = []; });
-  return est.perguntas.map(q => ({ id: q.id, tipo: q.tipo, enunciado: (q.enunciado || '').trim(), opcoes: q.opcoes || [], obrigatoria: !!q.obrigatoria }));
+  return est.perguntas.map(q => ({ id: q.id, tipo: q.tipo, enunciado: (q.enunciado || '').trim(), opcoes: [...new Set((q.opcoes || []).filter(Boolean))], obrigatoria: !!q.obrigatoria }));
+}
+// V6.40: cada opção tem o seu campo; começa com 2 e o botão "+" acrescenta mais
+function _infOpcoesNaTela(q) { const o = (q.opcoes || []).slice(); while (o.length < 2) o.push(''); return o; }
+function _infMexerOpcoes(k, mexer, foco) {
+  _infColetarPerguntas();
+  const q = window._infEdit.perguntas[k]; if (!q) return;
+  q.opcoes = _infOpcoesNaTela(q); mexer(q.opcoes);
+  _infRedesenharPerguntas();
+  const c = document.querySelectorAll(`#inf-perguntas .inf-q-edit[data-k="${k}"] .inf-q-opcao`); if (c[foco]) c[foco].focus();
+}
+function infAddOpcao(k, depoisDe) {
+  const n = document.querySelectorAll(`#inf-perguntas .inf-q-edit[data-k="${k}"] .inf-q-opcao`).length, pos = depoisDe === undefined ? n : depoisDe + 1;
+  _infMexerOpcoes(k, o => o.splice(pos, 0, ''), pos);
+}
+function infRemoverOpcao(k, i) { _infMexerOpcoes(k, o => o.splice(i, 1), Math.max(0, i - 1)); }
+// Colou uma lista de várias linhas: cada linha vira uma opção
+function infColarOpcoes(ev, k, i) {
+  const linhas = String(ev.clipboardData ? ev.clipboardData.getData('text') : '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  if (linhas.length < 2) return;
+  ev.preventDefault();
+  _infMexerOpcoes(k, o => o.splice(i, 1, ...(o[i] ? [o[i]] : []), ...linhas), i + linhas.length - 1);
 }
 function _infRedesenharPerguntas() { const box = document.getElementById('inf-perguntas'); if (box) box.innerHTML = _infPerguntasEditHtml(); }
 function infAtualizarPerguntas() { _infColetarPerguntas(); _infRedesenharPerguntas(); }
@@ -26181,6 +26226,14 @@ function habGrupoRegistro(r, armasCli) {
 
 // ---- V6.39: conferência do SIGMA. A PF não aceita evento de habitualidade sem o número de SIGMA da arma. ----
 function habTemSigma(r) { const d = String((r && r.sigma) || '').replace(/\D/g, ''); return d.length >= 4 && !/^0+$/.test(d); }
+// V6.40: por que o documento não permite saber o grupo de armas (o evento fica fora da contagem)
+function habMotivoSemGrupo(r) {
+  const esp = _vipNorm(r.especie || ''), cal = String(r.calibre || '').trim();
+  if (/LONGA/.test(esp) && !/LISA|RAIADA/.test(esp) && !cal) return 'O documento diz só "arma longa", sem o calibre: não dá para saber se é de alma raiada ou lisa.';
+  if (!cal && !esp) return 'O documento não traz o calibre nem a espécie da arma.';
+  if (!r.uso) return 'O documento não deixa claro se o calibre é de uso permitido ou restrito.';
+  return 'Calibre ou espécie não reconhecidos.';
+}
 const _habBase = r => [r.data, r.hora || '', r.qtd, _vipNorm(r.evento || '')].join('|');
 // O mesmo evento lido de novo, agora com o SIGMA certo (antes veio vazio ou com o calibre no lugar): substitui o antigo.
 function _habCorrige(novo, antigo) { return habTemSigma(novo) && !habTemSigma(antigo) && _habBase(novo) === _habBase(antigo) && (!antigo.calibre || !novo.calibre || _vipNorm(antigo.calibre) === _vipNorm(novo.calibre)); }
@@ -26303,6 +26356,14 @@ async function renderPerfilHabitualidades(cliente, armasCli) {
   // Só os grupos que existem na aba Armas (acervo de Atirador)
   const grupos = GRUPOS_ARMAS_ATIRADOR.filter(g => gruposArmas.has(g.key));
   const arquivos = doc.arquivos || [];
+  // V6.40: nada fica fora da contagem sem aviso
+  const semGrupo = regs.filter(r => !r.grupo), outros = GRUPOS_ARMAS_ATIRADOR.filter(g => !gruposArmas.has(g.key)).map(g => ({ g, n: regs.filter(r => r.grupo === g.key).length })).filter(x => x.n);
+  const avisoFora = (semGrupo.length ? `<div class="hab-fora-contagem" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:10px 14px;margin-bottom:14px">
+      <i class="bi bi-exclamation-triangle-fill" style="font-size:18px"></i>
+      <div style="flex:1;min-width:240px"><strong>${semGrupo.length} evento(s) em ${new Set(semGrupo.map(r => r.data)).size} dia(s) estão fora da contagem.</strong> O documento não deixa claro o grupo da arma, e a PF pode questionar. Peça ao clube um documento com o calibre da arma usada.</div>
+      <button class="btn btn-outline btn-sm" onclick="verRegistrosHabitualidade('')"><i class="bi bi-list-ul"></i> Ver eventos (${semGrupo.length})</button></div>` : '')
+    + (outros.length ? `<div class="hab-outros-grupos" style="font-size:12.5px;color:#475569;background:#f8fafc;border:1px solid var(--border);border-radius:8px;padding:10px 14px;margin-bottom:14px"><i class="bi bi-info-circle me-1"></i>Há eventos com armas de grupos que o cliente não tem no acervo de Atirador. Por isso não entram na contagem desta página:
+      ${outros.map(x => `<div style="margin-top:4px">${esc(x.g.label)}: <a style="cursor:pointer;color:var(--accent)" onclick="verRegistrosHabitualidade('${x.g.key}')">${x.n} evento(s)</a></div>`).join('')}</div>` : '');
   return `
     <div class="card" style="margin-bottom:14px"><div class="card-body" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
       <div style="flex:1;min-width:260px;font-size:13px">
@@ -26312,7 +26373,7 @@ async function renderPerfilHabitualidades(cliente, armasCli) {
       </div>
       ${CONFIG.waGatewayUrl ? `<button class="btn btn-primary btn-sm" onclick="importarHabitualidades('${escJs(String(cliente.id))}')"><i class="bi bi-cloud-download"></i> Importar Habitualidades</button>` : ''}
     </div></div>
-    ${grupos.length ? grupos.map(card).join('') : `<div class="card"><div class="empty-state" style="padding:24px"><i class="bi bi-bullseye"></i><p>Nenhuma arma (com espécie e grupo do calibre) no acervo de Atirador.</p></div></div>`}`;
+    ${avisoFora}${grupos.length ? grupos.map(card).join('') : `<div class="card"><div class="empty-state" style="padding:24px"><i class="bi bi-bullseye"></i><p>Nenhuma arma (com espécie e grupo do calibre) no acervo de Atirador.</p></div></div>`}`;
 }
 
 function verArmasGrupoHabitualidade(grupoKey) {
@@ -26358,14 +26419,14 @@ function verRegistrosHabitualidade(grupoKey) {
       <h3 style="margin:0;font-size:15px"><i class="bi bi-list-ul me-2"></i>Habitualidades — ${esc(g ? 'Atirador — ' + g.label : 'sem grupo definido')}</h3>
       <button onclick="document.getElementById('modal-hab-registros').remove()" style="background:none;border:none;cursor:pointer;font-size:22px;color:#666;line-height:1">×</button>
     </div>
-    <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">${regs.length} registro(s) em ${diasUnicos} dia(s) diferente(s) — na contagem vale 1 por dia.</p>
+    <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">${regs.length} registro(s) em ${diasUnicos} dia(s) diferente(s) — ${g ? 'na contagem vale 1 por dia.' : '<strong style="color:#92400e">fora da contagem</strong>, porque o documento não deixa claro o grupo da arma.'}</p>
     <div class="table-wrapper"><table>
       <thead><tr><th>Data e hora</th><th>SIGMA</th><th>Calibre</th><th>Arma</th><th>Qtd. munição</th><th>Evento</th><th>Clube / arquivo</th></tr></thead>
       <tbody>${regs.map(r => `<tr>
         <td style="white-space:nowrap">${fmtDate(r.data)} ${esc(r.hora || '')}</td>
         <td>${habTemSigma(r) ? esc(r.sigma) : `<span style="color:#b91c1c;font-weight:600;white-space:nowrap" title="A PF não aceita evento sem o número de SIGMA"><i class="bi bi-exclamation-triangle-fill"></i> sem SIGMA</span>`}</td>
         <td style="white-space:nowrap">${esc(r.calibre || r.especie || '—')}</td>
-        <td style="font-size:12px">${r.armaDesc ? esc(r.armaDesc) : `<span style="color:var(--text-muted)">${habTemSigma(r) ? 'do clube ou de outra pessoa (conta normalmente)' : 'não informada'}${r.grupoComo === 'documento' ? ' · grupo pelo documento' : ''}</span>`}</td>
+        <td style="font-size:12px">${r.armaDesc ? esc(r.armaDesc) : `<span style="color:var(--text-muted)">${habTemSigma(r) ? `do clube ou de outra pessoa${r.grupo ? ' (conta normalmente)' : ''}` : 'não informada'}${r.grupoComo === 'documento' ? ' · grupo pelo documento' : ''}</span>`}${r.grupo ? '' : `<div class="hab-motivo" style="color:#92400e;font-size:11.5px">${esc(habMotivoSemGrupo(r))}</div>`}</td>
         <td style="text-align:center">${esc(String(r.qtd ?? ''))}</td>
         <td style="font-size:12px">${r.tipo === 'competicao' ? `<span class="badge badge-purple">Competição${r.ambito && r.ambito !== 'clube' ? ' ' + esc(r.ambito) : ''}</span> ` : ''}${esc(r.evento || '')}</td>
         <td style="font-size:11.5px;color:var(--text-muted)">${esc(r.clube || '')}${r.arquivo ? `<br>${esc(r.arquivo)}` : ''}</td>
@@ -26395,16 +26456,19 @@ async function importarHabitualidades(clienteId) {
   window._habImport = { clienteId, base, armasCli, arquivos: arquivos.map(a => {
     const novos = _habMesclar(base, [a], armasCli).novos;
     const semSigma = a.registros.filter(x => !habTemSigma(x));
+    const semGrupo = a.registros.filter(x => !habGrupoRegistro(x, armasCli).grupo);
     const deFora = new Set(a.registros.filter(x => habTemSigma(x) && !sigmasCli.has(String(x.sigma).replace(/\D/g, ''))).map(x => x.sigma)).size;
     const cpfOk = !a.cpf || !cpfCli || String(a.cpf).replace(/\D/g, '') === cpfCli;
     const faltando = _habFaltandoNoArquivo(base, a, armasCli);
-    return { ...a, novos, semSigma, deFora, faltando, cpfOk, marcado: cpfOk && novos.length > 0 };
+    return { ...a, novos, semSigma, semGrupo, deFora, faltando, cpfOk, marcado: cpfOk && novos.length > 0 };
   }) };
   _habRenderImport();
   const totFalt = window._habImport.arquivos.reduce((n, a) => n + a.faltando.length, 0);
   if (totFalt) toast(`Atenção: ${totFalt} habitualidade(s) já cadastrada(s) não constam no(s) arquivo(s) — veja a lista na janela.`, 'warning');
   const totSem = window._habImport.arquivos.reduce((n, a) => n + a.semSigma.length, 0);
   if (totSem) toast(`Atenção: ${totSem} evento(s) sem número de SIGMA. A PF não aceita — veja a lista na janela.`, 'error');
+  const totGrupo = window._habImport.arquivos.reduce((n, a) => n + a.semGrupo.length, 0);
+  if (totGrupo) toast(`Atenção: ${totGrupo} evento(s) sem grupo de arma definido ficam fora da contagem — veja a lista na janela.`, 'warning');
 }
 // Habitualidades já cadastradas (do mesmo clube do arquivo) que NÃO aparecem no arquivo novo.
 // Só olha o período que o arquivo cobre (da 1ª data do arquivo até a emissão / última data),
@@ -26446,10 +26510,16 @@ function _habRenderImport() {
         ${a.semSigma.length ? `<details class="hab-alerta-sigma" ${a.semSigma.length <= 12 ? 'open' : ''} style="font-size:12px;color:#991b1b;background:#fef2f2;border:1px solid #fca5a5;border-radius:6px;padding:6px 8px;margin-top:6px" onclick="event.stopPropagation()">
           <summary style="font-weight:700;cursor:pointer"><i class="bi bi-exclamation-triangle-fill"></i> ${a.semSigma.length} evento(s) sem número de SIGMA — a PF não aceita</summary>
           <div style="margin:4px 0">Peça ao clube para emitir de novo com o SIGMA preenchido, mesmo quando a arma é do clube ou de outra pessoa.</div>
-          <div style="max-height:180px;overflow-y:auto"><table style="width:100%;font-size:11.5px"><thead><tr><th style="text-align:left">Data e hora</th><th style="text-align:left">Calibre / espécie</th><th style="text-align:left">Uso</th><th style="text-align:left">Munição</th><th style="text-align:left">Evento</th></tr></thead>
+          <div style="max-height:230px;overflow-y:auto"><table style="width:100%;font-size:11.5px"><thead><tr><th style="text-align:left">Data e hora</th><th style="text-align:left">Calibre / espécie</th><th style="text-align:left">Uso</th><th style="text-align:left">Munição</th><th style="text-align:left">Evento</th></tr></thead>
           <tbody>${a.semSigma.map(f => `<tr><td style="white-space:nowrap">${fmtDate(f.data)} ${esc(f.hora || '')}</td><td>${esc(f.calibre || f.especie || '—')}</td><td>${esc(f.uso || '')}</td><td>${esc(String(f.qtd ?? ''))}</td><td>${esc(f.evento || '')}</td></tr>`).join('')}</tbody></table></div>
         </details>` : `<div style="font-size:12px;color:#15803d;margin-top:2px"><i class="bi bi-check-circle-fill"></i> Todos os eventos têm número de SIGMA.</div>`}
-        ${a.deFora ? `<div style="font-size:12px;color:var(--text-muted);margin-top:4px"><i class="bi bi-info-circle"></i> ${a.deFora} número(s) de SIGMA não são de armas deste cliente (arma do clube ou de outra pessoa). <strong>Esses eventos contam normalmente</strong>, no grupo do calibre ou da espécie que está no documento.</div>` : ''}
+        ${a.semGrupo.length ? `<details class="hab-alerta-grupo" ${a.semGrupo.length <= 12 ? 'open' : ''} style="font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;padding:6px 8px;margin-top:6px" onclick="event.stopPropagation()">
+          <summary style="font-weight:700;cursor:pointer"><i class="bi bi-exclamation-triangle-fill"></i> ${a.semGrupo.length} evento(s) sem grupo de arma definido — ficam fora da contagem</summary>
+          <div style="margin:4px 0">A PF pode questionar. Peça ao clube um documento com o calibre da arma usada.</div>
+          <div style="max-height:230px;overflow-y:auto"><table style="width:100%;font-size:11.5px"><thead><tr><th style="text-align:left">Data e hora</th><th style="text-align:left">SIGMA</th><th style="text-align:left">Evento</th><th style="text-align:left">Motivo</th></tr></thead>
+          <tbody>${a.semGrupo.map(f => `<tr><td style="white-space:nowrap">${fmtDate(f.data)} ${esc(f.hora || '')}</td><td>${esc(f.sigma || '—')}</td><td>${esc(f.evento || '')}</td><td>${esc(habMotivoSemGrupo(f))}</td></tr>`).join('')}</tbody></table></div>
+        </details>` : ''}
+        ${a.deFora ? `<div style="font-size:12px;color:var(--text-muted);margin-top:4px"><i class="bi bi-info-circle"></i> ${a.deFora} número(s) de SIGMA não são de armas deste cliente (arma do clube ou de outra pessoa). <strong>Esses eventos contam normalmente</strong>, no grupo do calibre ou da espécie que está no documento${a.semGrupo.length ? ', menos os que estão na lista acima' : ''}.</div>` : ''}
         ${(a.faltando || []).length ? `<div style="font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;padding:6px 8px;margin-top:6px" onclick="event.preventDefault();event.stopPropagation()">
           <div style="font-weight:700"><i class="bi bi-exclamation-triangle-fill"></i> ${a.faltando.length} habitualidade(s) já cadastrada(s) não consta(m) neste arquivo:</div>
           <table style="width:100%;font-size:11.5px;margin-top:4px"><thead><tr><th style="text-align:left">Data e hora</th><th style="text-align:left">SIGMA</th><th style="text-align:left">Calibre</th><th style="text-align:left">Evento</th><th style="text-align:left">Veio do arquivo</th></tr></thead>
