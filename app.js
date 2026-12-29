@@ -6870,11 +6870,14 @@ async function gerarDSA(usarComprador) {
   } else gerar(false);
 }
 
-// V6.37: a cópia do documento do procurador (2ª página da Procuração) não fica mais no endereço do site.
-// Ela é guardada na pasta de dados do OneDrive, que só abre para quem está logado.
+// V6.37/6.38: a cópia do documento, o RG e o CPF do procurador não ficam no site nem neste código.
+// São guardados na pasta de dados do OneDrive, que só abre para quem está logado.
 async function _docProcurador() {
   const d = await App.graph.lerRecente('procurador_doc', 3600000);
-  return d && d.conteudo ? d : null;
+  return d && !Array.isArray(d) && typeof d === 'object' ? d : {};
+}
+function _textoOutorgado(rg, cpf) {
+  return `<strong>Outorgado:</strong> <strong>Simone Barp Pegoraro</strong>, brasileira, solteira, Contadora, com endereço comercial na rua Itararé, 18, sala 101, Petrópolis, Vacaria-RS, CEP 95211-101, portadora do RG ${esc(rg)} e CPF de nº ${esc(cpf)}`;
 }
 function _urlPdfBase64(b64) {
   const bytes = Uint8Array.from(atob(b64), ch => ch.charCodeAt(0));
@@ -6882,23 +6885,26 @@ function _urlPdfBase64(b64) {
   setTimeout(() => URL.revokeObjectURL(url), 1800000);
   return url;
 }
-// Devolve o trecho da 2ª página; '' = gerar sem ela; null = a pessoa desistiu.
-async function _paginaDocProcurador() {
+// Devolve { texto, pagina } para montar a Procuração; null = a pessoa desistiu.
+async function _dadosProcurador() {
   const d = await _docProcurador();
-  if (!d) {
+  const falta = [...(d.outorgado ? [] : ['o RG e o CPF']), ...(d.conteudo ? [] : ['a cópia do documento, que vai na segunda página'])];
+  if (falta.length) {
     hideLoading();
     const ok = await confirmarModal({
-      titulo: 'Falta o documento do procurador',
-      mensagem: 'A cópia do documento do procurador, que vai na segunda página, ainda não foi guardada. Matheus ou Simone podem guardar em Configurações → Documento do procurador. Quer gerar só a primeira página?',
-      okLabel: 'Gerar só a primeira página', okCor: '#d97706', icone: 'bi-exclamation-triangle',
+      titulo: 'Faltam dados do procurador',
+      mensagem: `Ainda não foi guardado: ${falta.join(' e ')}. Matheus ou Simone podem guardar em Configurações → Documento do procurador. Quer gerar mesmo assim, ${d.outorgado ? 'só com a primeira página' : 'com o espaço em branco'}?`,
+      okLabel: 'Gerar mesmo assim', okCor: '#d97706', icone: 'bi-exclamation-triangle',
     });
     if (!ok) return null;
     showLoading();
-    return '';
   }
-  return `<div style="page-break-before:always;page-break-after:avoid;margin:0;padding:0;overflow:hidden">
+  return {
+    texto: d.outorgado || _textoOutorgado('____________________', '____________________'),
+    pagina: d.conteudo ? `<div style="page-break-before:always;page-break-after:avoid;margin:0;padding:0;overflow:hidden">
           <embed src="${_urlPdfBase64(d.conteudo)}" type="application/pdf" width="100%" height="1050px" style="border:none;display:block" />
-        </div>`;
+        </div>` : '',
+  };
 }
 
 async function gerarProcuracao() {
@@ -6915,8 +6921,8 @@ async function gerarProcuracao() {
     if (!ok) return;
     showLoading();
     try {
-      const pagDoc = await _paginaDocProcurador();
-      if (pagDoc === null) return;
+      const procurador = await _dadosProcurador();
+      if (!procurador) return;
       const d = d0;
       const endFmt = [d.end, d.num ? `n° ${d.num}` : '', d.compl, d.bairro, d.cidade, d.uf, d.cep ? `CEP ${d.cep}` : ''].filter(Boolean).join(', ');
       const hoje = hojeISO();
@@ -6927,7 +6933,7 @@ async function gerarProcuracao() {
         natural de ${esc(d.nat)}${d.ufNat ? '/' + esc(d.ufNat) : ''}, nascido em ${esc(d.dataNasc)},
         com endereço em ${esc(endFmt)},
         portador do RG ${esc(d.rg)}${d.orgao ? ' ' + esc(d.orgao) : ''}${d.ufRG ? '/' + esc(d.ufRG) : ''} e CPF nº ${esc(d.cpf)}.</p>
-        <p><strong>Outorgado:</strong> <strong>Simone Barp Pegoraro</strong>, brasileira, solteira, Contadora, com endereço comercial na rua Itararé, 18, sala 101, Petrópolis, Vacaria-RS, CEP 95211-101, portadora do RG [removido] SSP/RS e CPF de nº [removido].</p>
+        <p>${procurador.texto}</p>
         <p>Pelo presente instrumento particular de mandato a parte que assina, denominada outorgante, nomeia e constitui como procurador o outorgado
         acima qualificado, outorgando-lhe os poderes necessários para representá-lo junto aos seguintes órgãos: Comando da 3ª Região Militar e
         Polícia Federal-SINARM, em seu Serviço de Fiscalização de Produtos Controlados, para promoção da entrega dos documentos de solicitação de
@@ -6936,7 +6942,7 @@ async function gerarProcuracao() {
         elencadas, exclusivamente, sendo vedado seu substabelecimento.</p>
         <p style="text-align:center;margin-top:48px">${esc(d.cidade)}${d.uf ? '/' + esc(d.uf) : ''}, ${dataPorExtenso(hoje)}</p>
         <div class="assinatura"><div class="assinatura-linha"></div><div><strong>${esc(d.nome)}</strong></div></div>
-        ${pagDoc}`;
+        ${procurador.pagina}`;
       imprimirDocumento(html, 'Procuração', '@page{margin:0}');
     } catch(e) { toast(e.message, 'error'); } finally { hideLoading(); }
   };
@@ -7408,8 +7414,8 @@ async function _gerarProcuracaoCliente(c, usarEnd2) {
   if (!await avisoDadosFaltando('a Procuração', _camposDocPessoa(d0, 'Cliente', { ufRG: true, nacionalidade: d0.nacionalidade }))) return;
   showLoading();
   try {
-    const pagDoc = await _paginaDocProcurador();
-    if (pagDoc === null) return;
+    const procurador = await _dadosProcurador();
+    if (!procurador) return;
     const d = d0;
     const endFmt = [d.end, d.num ? `n° ${d.num}` : '', d.compl, d.bairro, d.cidade, d.uf, d.cep ? `CEP ${d.cep}` : ''].filter(Boolean).join(', ');
     const hoje = hojeISO();
@@ -7420,7 +7426,7 @@ async function _gerarProcuracaoCliente(c, usarEnd2) {
       natural de ${esc(d.nat)}${d.ufNat ? '/' + esc(d.ufNat) : ''}, nascido em ${esc(d.dataNasc)},
       com endereço em ${esc(endFmt)},
       portador do RG ${esc(d.rg)}${d.orgao ? ' ' + esc(d.orgao) : ''}${d.ufRG ? '/' + esc(d.ufRG) : ''} e CPF nº ${esc(d.cpf)}.</p>
-      <p><strong>Outorgado:</strong> <strong>Simone Barp Pegoraro</strong>, brasileira, solteira, Contadora, com endereço comercial na rua Itararé, 18, sala 101, Petrópolis, Vacaria-RS, CEP 95211-101, portadora do RG [removido] SSP/RS e CPF de nº [removido].</p>
+      <p>${procurador.texto}</p>
       <p>Pelo presente instrumento particular de mandato a parte que assina, denominada outorgante, nomeia e constitui como procurador o outorgado
       acima qualificado, outorgando-lhe os poderes necessários para representá-lo junto aos seguintes órgãos: Comando da 3ª Região Militar e
       Polícia Federal-SINARM, em seu Serviço de Fiscalização de Produtos Controlados, para promoção da entrega dos documentos de solicitação de
@@ -7429,7 +7435,7 @@ async function _gerarProcuracaoCliente(c, usarEnd2) {
       elencadas, exclusivamente, sendo vedado seu substabelecimento.</p>
       <p style="text-align:center;margin-top:48px">${esc(d.cidade)}${d.uf ? '/' + esc(d.uf) : ''}, ${dataPorExtenso(hoje)}</p>
       <div class="assinatura"><div class="assinatura-linha"></div><div><strong>${esc(d.nome)}</strong></div></div>
-      ${pagDoc}`;
+      ${procurador.pagina}`;
     imprimirDocumento(html, 'Procuração', '@page{margin:0}');
   } finally { hideLoading(); }
 }
@@ -12403,27 +12409,40 @@ async function renderConfiguracoes(view) {
 async function renderConfigDocProcurador() {
   const el = document.getElementById('page-content');
   showLoading();
-  let d = null, erro = '';
+  let d = {}, erro = '';
   try { App.graph.invalidarRecente('procurador_doc'); d = await _docProcurador(); }
   catch (e) { erro = e.message; } finally { hideLoading(); }
   if (window._configView !== 'doc-procurador') return; // trocou de tela enquanto carregava
-  const situacao = erro
-    ? `<p style="color:#b91c1c;font-size:13.5px;margin:0 0 16px"><i class="bi bi-exclamation-triangle me-1"></i>Não consegui ler agora: ${esc(erro)}</p>`
-    : d ? `<p style="color:#15803d;font-size:13.5px;margin:0 0 16px"><i class="bi bi-check-circle-fill me-1"></i>Guardado: <strong>${esc(d.nome || 'documento.pdf')}</strong>${d.em ? ` em ${fmtDate(d.em)}` : ''}${d.por ? ` por ${esc(d.por)}` : ''}</p>`
-        : `<p style="color:#b45309;font-size:13.5px;margin:0 0 16px"><i class="bi bi-exclamation-triangle-fill me-1"></i>Nenhum documento guardado. Enquanto isso, a Procuração sai só com a primeira página.</p>`;
+  const linha = (ok, texto) => `<p style="color:${ok ? '#15803d' : '#b45309'};font-size:13.5px;margin:0 0 12px"><i class="bi ${ok ? 'bi-check-circle-fill' : 'bi-exclamation-triangle-fill'} me-1"></i>${texto}</p>`;
   el.innerHTML = `
     <button class="btn btn-outline btn-sm" style="margin-bottom:14px" onclick="renderConfiguracoes('menu')"><i class="bi bi-arrow-left me-1"></i>Voltar</button>
+    ${erro ? `<div class="card" style="max-width:620px"><div class="card-body" style="padding:22px;color:#b91c1c;font-size:13.5px"><i class="bi bi-exclamation-triangle me-1"></i>Não consegui ler agora: ${esc(erro)}</div></div>` : `
     <div class="card" style="max-width:620px"><div class="card-body" style="padding:22px">
       <h3 style="margin:0 0 8px;font-size:16px"><i class="bi bi-shield-lock me-2"></i>Documento do procurador</h3>
-      <p style="font-size:13px;color:var(--text-muted);margin:0 0 14px">Esta cópia vai na segunda página da Procuração. Ela fica na pasta de dados do sistema, que só abre para quem está logado.</p>
-      ${situacao}
-      <div style="display:flex;gap:10px;flex-wrap:wrap">
-        ${d ? '<button class="btn btn-outline btn-sm" id="docproc-ver"><i class="bi bi-eye me-1"></i>Ver</button>' : ''}
-        <label class="btn btn-primary btn-sm" style="cursor:pointer;margin:0"><i class="bi bi-upload me-1"></i>${d ? 'Trocar o arquivo' : 'Escolher o arquivo (PDF)'}
+      <p style="font-size:13px;color:var(--text-muted);margin:0 0 16px">Usados na Procuração. Ficam na pasta de dados do sistema, que só abre para quem está logado.</p>
+      <h4 style="font-size:13.5px;margin:0 0 6px">1. Cópia do documento (segunda página)</h4>
+      ${d.conteudo ? linha(true, `Guardado: <strong>${esc(d.nome || 'documento.pdf')}</strong>${d.em ? ` em ${fmtDate(d.em)}` : ''}${d.por ? ` por ${esc(d.por)}` : ''}`) : linha(false, 'Nenhum documento guardado. Enquanto isso, a Procuração sai só com a primeira página.')}
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:20px">
+        ${d.conteudo ? '<button class="btn btn-outline btn-sm" id="docproc-ver"><i class="bi bi-eye me-1"></i>Ver</button>' : ''}
+        <label class="btn btn-primary btn-sm" style="cursor:pointer;margin:0"><i class="bi bi-upload me-1"></i>${d.conteudo ? 'Trocar o arquivo' : 'Escolher o arquivo (PDF)'}
           <input type="file" id="docproc-arq" accept="application/pdf,.pdf" style="display:none" onchange="salvarDocProcurador(this)"></label>
       </div>
-    </div></div>`;
-  if (d) document.getElementById('docproc-ver').onclick = () => window.open(_urlPdfBase64(d.conteudo), '_blank');
+      <h4 style="font-size:13.5px;margin:0 0 6px">2. RG e CPF (texto da primeira página)</h4>
+      ${d.outorgado ? linha(true, 'RG e CPF guardados.') : linha(false, 'Faltam o RG e o CPF. Enquanto isso, a Procuração sai com esses espaços em branco.')}
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px">
+        <div class="form-group" style="margin:0"><label for="docproc-rg">RG com órgão e estado</label><input id="docproc-rg" value="${esc(d.rg || '')}" placeholder="0000000000 SSP/RS" autocomplete="off"></div>
+        <div class="form-group" style="margin:0"><label for="docproc-cpf">CPF</label><input id="docproc-cpf" value="${esc(d.cpf || '')}" placeholder="000.000.000-00" autocomplete="off"></div>
+      </div>
+      <button class="btn btn-primary btn-sm" onclick="salvarRgCpfProcurador()"><i class="bi bi-check-lg me-1"></i>Salvar RG e CPF</button>
+    </div></div>`}`;
+  const ver = document.getElementById('docproc-ver');
+  if (ver) ver.onclick = () => window.open(_urlPdfBase64(d.conteudo), '_blank');
+}
+
+// Grava só os campos informados; o resto do que já estava guardado continua.
+async function _gravarProcurador(campos) {
+  const atual = await App.graph._readFile('procurador_doc');
+  await App.graph._writeFile('procurador_doc', { ...(atual && !Array.isArray(atual) ? atual : {}), ...campos });
 }
 
 async function salvarDocProcurador(campo) {
@@ -12435,8 +12454,23 @@ async function salvarDocProcurador(campo) {
   try {
     const conteudo = await waFileParaBase64(f);
     if (!String(conteudo || '').startsWith('JVBERi')) throw new Error('Este arquivo não é um PDF.');
-    await App.graph._writeFile('procurador_doc', { nome: f.name, em: hojeISO(), por: getCurrentUserName(), conteudo });
+    await _gravarProcurador({ nome: f.name, em: hojeISO(), por: getCurrentUserName(), conteudo });
     toast('Documento guardado em local protegido.', 'success');
+    await renderConfigDocProcurador();
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
+}
+
+async function salvarRgCpfProcurador() {
+  if (!isAdminUser()) return;
+  const rg = document.getElementById('docproc-rg').value.trim().replace(/\s+/g, ' ');
+  const dig = document.getElementById('docproc-cpf').value.replace(/\D/g, '');
+  if (!/\d{5,}/.test(rg.replace(/[.\-]/g, ''))) return toast('Informe o RG com o órgão e o estado.', 'warning');
+  if (dig.length !== 11) return toast('O CPF precisa ter 11 números.', 'warning');
+  const cpf = dig.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4');
+  showLoading();
+  try {
+    await _gravarProcurador({ rg, cpf, outorgado: _textoOutorgado(rg, cpf) });
+    toast('RG e CPF guardados em local protegido.', 'success');
     await renderConfigDocProcurador();
   } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
