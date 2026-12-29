@@ -12298,6 +12298,7 @@ async function renderConfiguracoes(view) {
   if (view === 'diagnostico') return renderConfigDiagnostico();
   if (view === 'contatos-whatsapp') return renderConfigContatosWhats();
   if (view === 'doc-procurador') return renderConfigDocProcurador();
+  if (view === 'assinatura') return renderConfigAssinatura();
 
   const el = document.getElementById('page-content');
   el.innerHTML = `
@@ -12393,6 +12394,13 @@ async function renderConfiguracoes(view) {
           <p style="font-size:13px;color:var(--text-muted);margin:0">Cópia do documento que vai na segunda página da Procuração, guardada em local protegido.</p>
         </div>
       </div>
+      <div class="card" style="cursor:pointer" onclick="renderConfiguracoes('assinatura')" id="cfg-card-assinatura">
+        <div class="card-body" style="text-align:center;padding:28px 16px">
+          <i class="bi bi-pen" style="font-size:36px;color:#7c3aed"></i>
+          <h3 style="margin:12px 0 6px;font-size:16px">Assinatura do escritório</h3>
+          <p style="font-size:13px;color:var(--text-muted);margin:0">Imagem da assinatura e identificação que saem nos recibos.</p>
+        </div>
+      </div>
       <div class="card" style="cursor:pointer" onclick="renderConfiguracoes('informativos')" id="cfg-card-informativos">
         <div class="card-body" style="text-align:center;padding:28px 16px">
           <i class="bi bi-megaphone-fill" style="font-size:36px;color:#1d4ed8"></i>
@@ -12430,8 +12438,8 @@ async function renderConfigDocProcurador() {
       <h4 style="font-size:13.5px;margin:0 0 6px">2. RG e CPF (texto da primeira página)</h4>
       ${d.outorgado ? linha(true, 'RG e CPF guardados.') : linha(false, 'Faltam o RG e o CPF. Enquanto isso, a Procuração sai com esses espaços em branco.')}
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px">
-        <div class="form-group" style="margin:0"><label for="docproc-rg">RG com órgão e estado</label><input id="docproc-rg" value="${esc(d.rg || '')}" placeholder="0000000000 SSP/RS" autocomplete="off"></div>
-        <div class="form-group" style="margin:0"><label for="docproc-cpf">CPF</label><input id="docproc-cpf" value="${esc(d.cpf || '')}" placeholder="000.000.000-00" autocomplete="off"></div>
+        <div class="form-group" style="margin:0"><label for="docproc-rg">RG com órgão e estado</label><input type="text" id="docproc-rg" value="${esc(d.rg || '')}" placeholder="0000000000 SSP/RS" autocomplete="off"></div>
+        <div class="form-group" style="margin:0"><label for="docproc-cpf">CPF</label><input type="text" id="docproc-cpf" value="${esc(d.cpf || '')}" placeholder="000.000.000-00" autocomplete="off"></div>
       </div>
       <button class="btn btn-primary btn-sm" onclick="salvarRgCpfProcurador()"><i class="bi bi-check-lg me-1"></i>Salvar RG e CPF</button>
     </div></div>`}`;
@@ -12473,6 +12481,84 @@ async function salvarRgCpfProcurador() {
     toast('RG e CPF guardados em local protegido.', 'success');
     await renderConfigDocProcurador();
   } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
+}
+
+// ============================================================
+// V6.39: ASSINATURA DO ESCRITÓRIO (recibos), guardada na pasta de dados do OneDrive
+// ============================================================
+async function renderConfigAssinatura() {
+  const el = document.getElementById('page-content');
+  showLoading();
+  let d = {}, erro = '';
+  try { App.graph.invalidarRecente('assinatura_escritorio'); d = await _assinaturaEscritorio(); }
+  catch (e) { erro = e.message; } finally { hideLoading(); }
+  if (window._configView !== 'assinatura') return; // trocou de tela enquanto carregava
+  el.innerHTML = `
+    <button class="btn btn-outline btn-sm" style="margin-bottom:14px" onclick="renderConfiguracoes('menu')"><i class="bi bi-arrow-left me-1"></i>Voltar</button>
+    <div class="card" style="max-width:620px"><div class="card-body" style="padding:22px">
+      ${erro ? `<p style="color:#b91c1c;font-size:13.5px;margin:0"><i class="bi bi-exclamation-triangle me-1"></i>Não consegui ler agora: ${esc(erro)}</p>` : `
+      <h3 style="margin:0 0 8px;font-size:16px"><i class="bi bi-pen me-2"></i>Assinatura do escritório</h3>
+      <p style="font-size:13px;color:var(--text-muted);margin:0 0 16px">Sai nos recibos. Fica na pasta de dados do sistema, que só abre para quem está logado.</p>
+      <h4 style="font-size:13.5px;margin:0 0 6px">1. Imagem da assinatura</h4>
+      ${d.imagem ? `<div style="border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:8px;text-align:center;background:#fff"><img id="assin-img" src="${esc(d.imagem)}" alt="Assinatura guardada" style="max-width:100%;max-height:120px"></div>
+        <p style="color:#15803d;font-size:13px;margin:0 0 12px"><i class="bi bi-check-circle-fill me-1"></i>Guardada${d.em ? ` em ${fmtDate(d.em)}` : ''}${d.por ? ` por ${esc(d.por)}` : ''}</p>`
+        : `<p style="color:#b45309;font-size:13.5px;margin:0 0 12px"><i class="bi bi-exclamation-triangle-fill me-1"></i>Nenhuma assinatura guardada. O recibo sai com a linha para assinar à mão.</p>`}
+      <label class="btn btn-primary btn-sm" style="cursor:pointer;margin:0 0 6px"><i class="bi bi-upload me-1"></i>${d.imagem ? 'Trocar a imagem' : 'Escolher a imagem (PNG ou JPG)'}
+        <input type="file" id="assin-arq" accept="image/png,image/jpeg" style="display:none" onchange="salvarAssinatura(this)"></label>
+      <p style="font-size:12px;color:var(--text-muted);margin:0 0 20px">Use uma foto ou digitalização em papel branco. As sobras em volta são cortadas.</p>
+      <h4 style="font-size:13.5px;margin:0 0 6px">2. Quem assina</h4>
+      <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px;margin-bottom:12px">
+        <div class="form-group" style="margin:0"><label for="assin-nome">Nome no recibo</label><input type="text" id="assin-nome" value="${esc(d.emitente || 'Pegoraro & Rigon Despachante Bélico')}"></div>
+        <div class="form-group" style="margin:0"><label for="assin-doc">CNPJ ou CPF (opcional)</label><input type="text" id="assin-doc" value="${esc(d.documento || '')}" oninput="this.value=fmtCPFCNPJ(this.value)" maxlength="18"></div>
+      </div>
+      <button class="btn btn-primary btn-sm" onclick="salvarIdentAssinatura()"><i class="bi bi-check-lg me-1"></i>Salvar identificação</button>`}
+    </div></div>`;
+}
+async function _gravarAssinatura(campos) {
+  const atual = await App.graph._readFile('assinatura_escritorio');
+  await App.graph._writeFile('assinatura_escritorio', { ...(atual && !Array.isArray(atual) ? atual : {}), ...campos });
+}
+// Diminui a imagem, corta as bordas vazias e deixa o papel branco transparente.
+async function _prepararAssinatura(arquivo) {
+  const url = URL.createObjectURL(arquivo);
+  try {
+    const img = await new Promise((ok, falha) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => falha(new Error('Não consegui abrir esta imagem. Use PNG ou JPG.')); i.src = url; });
+    const f = Math.min(1, 1200 / Math.max(img.naturalWidth, img.naturalHeight)), l = Math.max(1, Math.round(img.naturalWidth * f)), a = Math.max(1, Math.round(img.naturalHeight * f));
+    const c = document.createElement('canvas'); c.width = l; c.height = a;
+    const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0, l, a);
+    const px = x.getImageData(0, 0, l, a), p = px.data; let x0 = l, y0 = a, x1 = -1, y1 = -1;
+    for (let i = 0; i < p.length; i += 4) {
+      const claro = Math.min(p[i], p[i + 1], p[i + 2]);
+      if (claro > 200) p[i + 3] = Math.round(p[i + 3] * Math.max(0, 235 - claro) / 35); // papel some, com borda suave
+      if (p[i + 3] > 60) { const n = i / 4, px_ = n % l, py = (n - px_) / l; if (px_ < x0) x0 = px_; if (px_ > x1) x1 = px_; if (py < y0) y0 = py; if (py > y1) y1 = py; }
+    }
+    if (x1 < 0 || x1 - x0 < 8 || y1 - y0 < 4) throw new Error('Não encontrei a assinatura nesta imagem. Use uma foto mais nítida, em papel branco.');
+    x.putImageData(px, 0, 0);
+    const s = document.createElement('canvas'); s.width = x1 - x0 + 1; s.height = y1 - y0 + 1;
+    s.getContext('2d').drawImage(c, x0, y0, s.width, s.height, 0, 0, s.width, s.height);
+    return { imagem: s.toDataURL('image/png'), larg: s.width, alt: s.height };
+  } finally { URL.revokeObjectURL(url); }
+}
+async function salvarAssinatura(campo) {
+  const f = campo.files && campo.files[0];
+  campo.value = '';
+  if (!f || !isAdminUser()) return;
+  if (f.size > 12 * 1024 * 1024) return toast('A imagem passa de 12 MB. Escolha uma menor.', 'error');
+  showLoading();
+  try {
+    await _gravarAssinatura({ ...(await _prepararAssinatura(f)), em: hojeISO(), por: getCurrentUserName() });
+    toast('Assinatura guardada.', 'success');
+    await renderConfigAssinatura();
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
+}
+async function salvarIdentAssinatura() {
+  if (!isAdminUser()) return;
+  const emitente = document.getElementById('assin-nome').value.trim(), documento = document.getElementById('assin-doc').value.trim(), n = documento.replace(/\D/g, '').length;
+  if (!emitente) return toast('Informe o nome que sai no recibo.', 'warning');
+  if (n && n !== 11 && n !== 14) return toast('Confira o CNPJ (14 números) ou CPF (11 números).', 'warning');
+  showLoading();
+  try { await _gravarAssinatura({ emitente, documento }); toast('Identificação guardada.', 'success'); await renderConfigAssinatura(); }
+  catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
 
 // ============================================================
@@ -19483,6 +19569,7 @@ async function renderPerfilOrcamentos(clienteId) {
               } else if (isAprovado && temDemanda) {
                 acoes += ` <span style="font-size:11px;color:var(--text-muted)" title="Exclua a demanda vinculada em Controle de Demandas para poder excluir este orçamento">Demanda ativa</span>`;
               }
+              acoes += ` <button class="btn btn-outline btn-sm" onclick="abrirReciboOrcamento('${escJs(String(o.id))}')" title="Gerar o recibo em PDF"><i class="bi bi-receipt me-1"></i>Gerar Recibo</button>`;
               return `<tr>
                 <td style="white-space:nowrap;font-weight:600">${esc(o.numero||'—')}</td>
                 <td style="white-space:nowrap">${fmtDate(o.data)}</td>
@@ -19498,6 +19585,169 @@ async function renderPerfilOrcamentos(clienteId) {
       </div>
     </div>
   </div>`;
+}
+
+// ============================================================
+// V6.39: RECIBO DO ORÇAMENTO em PDF (aba Orçamentos do perfil do cliente)
+// ============================================================
+function valorPorExtenso(v) {
+  const un = ['', 'um', 'dois', 'três', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove', 'dez', 'onze', 'doze', 'treze', 'quatorze', 'quinze', 'dezesseis', 'dezessete', 'dezoito', 'dezenove'];
+  const dz = ['', '', 'vinte', 'trinta', 'quarenta', 'cinquenta', 'sessenta', 'setenta', 'oitenta', 'noventa'];
+  const ce = ['', 'cento', 'duzentos', 'trezentos', 'quatrocentos', 'quinhentos', 'seiscentos', 'setecentos', 'oitocentos', 'novecentos'];
+  const ate999 = n => n === 100 ? 'cem' : [ce[Math.floor(n / 100)], n % 100 < 20 ? un[n % 100] : [dz[Math.floor(n % 100 / 10)], un[n % 10]].filter(Boolean).join(' e ')].filter(Boolean).join(' e ');
+  const cent = Math.round((Number(v) || 0) * 100), reais = Math.floor(cent / 100), c = cent % 100;
+  const mi = Math.floor(reais / 1e6), mil = Math.floor(reais % 1e6 / 1000), r = reais % 1000;
+  const partes = [mi ? `${ate999(mi)} ${mi === 1 ? 'milhão' : 'milhões'}` : '', mil ? (mil === 1 ? 'mil' : `${ate999(mil)} mil`) : ''].filter(Boolean);
+  let t = partes.join(partes.length > 1 && !r && (mil < 100 || mil % 100 === 0) ? ' e ' : ', ');
+  if (r) t += (t ? (r < 100 || r % 100 === 0 ? ' e ' : ', ') : '') + ate999(r);
+  const txtR = reais ? `${t} ${mi && !mil && !r ? 'de ' : ''}${reais === 1 ? 'real' : 'reais'}` : '';
+  const txtC = c ? `${ate999(c)} ${c === 1 ? 'centavo' : 'centavos'}` : '';
+  return [txtR, txtC].filter(Boolean).join(' e ') || 'zero real';
+}
+const _r2 = v => Math.round((Number(v) || 0) * 100) / 100;
+
+async function _assinaturaEscritorio() {
+  const d = await App.graph.lerRecente('assinatura_escritorio', 600000);
+  return d && !Array.isArray(d) && typeof d === 'object' ? d : {};
+}
+
+async function abrirReciboOrcamento(orcId) {
+  showLoading();
+  let orc, cli = {}, assin = {};
+  try {
+    const lista = await App.graph._readFile('orcamentos');
+    orc = (Array.isArray(lista) ? lista : []).find(o => String(o.id) === String(orcId));
+    if (!orc) throw new Error('Orçamento não encontrado.');
+    [cli, assin] = await Promise.all([_itemParaMostrar('clientes', orc.clienteId).catch(() => ({})), _assinaturaEscritorio()]);
+  } catch (e) { toast(e.message, 'error'); return; } finally { hideLoading(); }
+  const itens = (orc.itens || []).map(i => ({ on: true, desc: `${i.qtd > 1 ? i.qtd + '× ' : ''}${i.tipo}`, valor: _r2(i.subtotal != null ? i.subtotal : (i.qtd || 1) * i.valor) }));
+  const bruto = _r2(itens.reduce((s, i) => s + i.valor, 0)), liquido = totalExibicaoOrcamento(orc), sit = statusPagamentoOrcamento(orc), pg = orc.pagamento || {};
+  const pagas = (pg.parcelas || []).filter(x => x.pago && x.dataPagamento).map(x => x.dataPagamento).sort();
+  window._recibo = { orc, cli: cli || {}, assin, itens, sit, fracDesc: bruto > 0 ? Math.max(0, bruto - liquido) / bruto : 0, fracPaga: sit === 'aberto' ? 1 : fracaoPagaOrcamento(orc), descMan: false, valMan: false };
+  const aviso = orc.status === 'Rejeitado' ? 'Este orçamento está rejeitado.' : sit === 'aberto' ? 'Este orçamento ainda não tem pagamento registrado. Confira se o valor foi mesmo recebido.'
+    : (sit === 'pago_parcial' || sit === 'devedor') ? `Só parte foi paga até agora: ${fmtMoeda(_r2(liquido * fracaoPagaOrcamento(orc)))} de ${fmtMoeda(liquido)}. O recibo já vem com o valor recebido.` : '';
+  document.getElementById('modal-recibo')?.remove();
+  const m = document.createElement('div');
+  m.id = 'modal-recibo';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  m.innerHTML = `<div style="background:#fff;border-radius:12px;padding:20px;max-width:680px;width:100%;max-height:90vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.25)">
+    <h3 style="margin:0 0 4px;font-size:16px"><i class="bi bi-receipt me-2"></i>Gerar Recibo — orçamento ${esc(orc.numero || '')}</h3>
+    <p style="font-size:12.5px;color:var(--text-muted);margin:0 0 12px">Desmarque o que não entra no recibo. O nome e o valor podem ser alterados; o orçamento não muda.</p>
+    ${aviso ? `<div id="rec-aviso" style="font-size:12.5px;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:8px 10px;margin-bottom:12px"><i class="bi bi-exclamation-triangle-fill me-1"></i>${esc(aviso)}</div>` : ''}
+    ${assin.imagem ? '' : `<div style="font-size:12.5px;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:8px 10px;margin-bottom:12px"><i class="bi bi-pen me-1"></i>A assinatura do escritório ainda não foi guardada (Configurações → Assinatura do escritório). O recibo sai com a linha para assinar à mão.</div>`}
+    <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px;margin-bottom:12px">
+      <div class="form-group" style="margin:0"><label for="rec-nome">Recebemos de</label><input type="text" id="rec-nome" value="${esc((cli && cli.Title) || orc.clienteNome || '')}"></div>
+      <div class="form-group" style="margin:0"><label for="rec-cpf">CPF/CNPJ</label><input type="text" id="rec-cpf" value="${esc(fmtCNPJouCPF((cli && cli.CPF) || ''))}" oninput="this.value=fmtCPFCNPJ(this.value)" maxlength="18"></div>
+    </div>
+    <div class="table-wrapper" style="margin-bottom:12px"><table>
+      <thead><tr><th style="width:34px"></th><th>Serviço</th><th style="width:130px">Valor (R$)</th></tr></thead>
+      <tbody>${itens.map((i, k) => `<tr>
+        <td><input type="checkbox" checked aria-label="Incluir ${esc(i.desc)}" id="rec-on-${k}" onchange="_recMudou(${k})"></td>
+        <td><input type="text" id="rec-desc-${k}" value="${esc(i.desc)}" aria-label="Nome do serviço" oninput="_recMudou(${k})" style="width:100%"></td>
+        <td><input id="rec-val-${k}" type="number" min="0" step="0.01" value="${i.valor.toFixed(2)}" aria-label="Valor do serviço" oninput="_recMudou(${k})" style="width:100%"></td>
+      </tr>`).join('')}</tbody></table></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:6px">
+      <div class="form-group" style="margin:0"><label for="rec-desconto">Desconto (R$)</label><input id="rec-desconto" type="number" min="0" step="0.01" oninput="window._recibo.descMan=true;_recCalc()"></div>
+      <div class="form-group" style="margin:0"><label for="rec-valor">Valor recebido (R$)</label><input id="rec-valor" type="number" min="0" step="0.01" style="font-weight:700" oninput="window._recibo.valMan=true;_recCalc()"></div>
+      <div class="form-group" style="margin:0"><label for="rec-data">Data do recibo</label><input id="rec-data" type="date" value="${normISO(pg.dataPagamento || '') || pagas[pagas.length - 1] || hojeISO()}"></div>
+      <div class="form-group" style="margin:0"><label for="rec-forma">Forma de pagamento</label><select id="rec-forma"><option value="">Não informar</option>${[...new Set([...FORMAS_PAG_ORC, ...(pg.formaPagamento ? [pg.formaPagamento] : [])])].map(f => `<option ${f === pg.formaPagamento ? 'selected' : ''}>${esc(f)}</option>`).join('')}</select></div>
+    </div>
+    <div id="rec-resumo" style="font-size:12.5px;color:var(--text-muted);min-height:36px;margin-bottom:12px"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button class="btn btn-outline" onclick="document.getElementById('modal-recibo').remove()">Cancelar</button>
+      <button class="btn btn-primary" id="rec-gerar" onclick="gerarReciboPDF()"><i class="bi bi-file-earmark-pdf me-1"></i>Gerar</button>
+    </div>
+  </div>`;
+  document.body.appendChild(m);
+  _recCalc();
+}
+function _recMudou(k) {
+  const i = window._recibo.itens[k];
+  i.on = document.getElementById(`rec-on-${k}`).checked;
+  i.desc = document.getElementById(`rec-desc-${k}`).value.trim();
+  i.valor = _r2(document.getElementById(`rec-val-${k}`).value);
+  _recCalc();
+}
+// Refaz o desconto e o valor recebido, a não ser que a pessoa já tenha digitado o dela.
+function _recCalc() {
+  const st = window._recibo, el = id => document.getElementById(id);
+  const soma = _r2(st.itens.filter(i => i.on).reduce((s, i) => s + i.valor, 0));
+  if (!st.descMan) el('rec-desconto').value = _r2(soma * st.fracDesc).toFixed(2);
+  const desconto = _r2(el('rec-desconto').value), total = _r2(Math.max(0, soma - desconto));
+  if (!st.valMan) el('rec-valor').value = _r2(total * st.fracPaga).toFixed(2);
+  const valor = _r2(el('rec-valor').value);
+  const erro = !st.itens.some(i => i.on) ? 'Marque ao menos um serviço.' : desconto > soma ? 'O desconto é maior que os serviços.' : valor <= 0 ? 'Informe o valor recebido.' : valor > total + 0.005 ? `O valor recebido é maior que o total dos serviços (${fmtMoeda(total)}).` : '';
+  el('rec-resumo').innerHTML = erro ? `<span style="color:#b91c1c">${esc(erro)}</span>` : `Serviços ${fmtMoeda(soma)}${desconto ? ` · desconto ${fmtMoeda(desconto)}` : ''} · total ${fmtMoeda(total)}${valor < total - 0.005 ? ' · <strong>pagamento parcial</strong>' : ''}<br>${esc(valorPorExtenso(valor))}`;
+  el('rec-gerar').disabled = !!erro;
+  return { soma, desconto, total, valor, erro };
+}
+
+function _carregarJsPDF() {
+  if (window.jspdf) return Promise.resolve(window.jspdf.jsPDF);
+  return new Promise((ok, falha) => {
+    const s = document.createElement('script');
+    s.src = 'jspdf.umd.min.js?v=4.2.1';
+    s.onload = () => (window.jspdf ? ok(window.jspdf.jsPDF) : falha(new Error('Não consegui abrir o gerador de PDF.')));
+    s.onerror = () => { s.remove(); falha(new Error('Não consegui carregar o gerador de PDF. Verifique a internet e tente de novo.')); };
+    document.head.appendChild(s);
+  });
+}
+function _imagemParaPDF(src) {
+  return new Promise(ok => { const i = new Image(); i.onload = () => { const c = document.createElement('canvas'); c.width = i.naturalWidth; c.height = i.naturalHeight; c.getContext('2d').drawImage(i, 0, 0); try { ok({ url: c.toDataURL('image/png'), l: c.width, a: c.height }); } catch (e) { ok(null); } }; i.onerror = () => ok(null); i.src = src; });
+}
+
+// Monta o PDF (A4). Separado da tela para poder ser conferido nos testes.
+async function _montarReciboPDF(d) {
+  const JsPDF = await _carregarJsPDF(), pdf = new JsPDF({ unit: 'mm', format: 'a4' });
+  const E = 22, D = 188, L = D - E; let y = 20;
+  const limpo = t => String(t || '').replace(/[\u2013\u2014]/g, '-').replace(/\u00a0/g, ' ').replace(/[^\u0000-\u00ff]/g, '');
+  const letra = (tam, forte) => { pdf.setFont('helvetica', forte ? 'bold' : 'normal'); pdf.setFontSize(tam); };
+  const caber = alt => { if (y + alt > 280) { pdf.addPage(); y = 22; } };
+  const logo = await _imagemParaPDF('logo-pr-autorizacao.png');
+  if (logo) pdf.addImage(logo.url, 'PNG', E, y - 4, 24 * logo.l / logo.a, 24);
+  pdf.setTextColor(30); letra(20, true); pdf.text('RECIBO', D, y + 6, { align: 'right' });
+  letra(10); pdf.setTextColor(100); if (d.numero) pdf.text(limpo(`Referente ao orçamento ${d.numero}`), D, y + 12, { align: 'right' });
+  letra(15, true); pdf.setTextColor(30); pdf.text(limpo(fmtMoeda(d.valor)), D, y + 20, { align: 'right' });
+  y += 28; pdf.setDrawColor(190); pdf.line(E, y, D, y); y += 11;
+  letra(11.5); pdf.setTextColor(30);
+  const texto = `Recebemos de ${d.nome}${d.cpf ? `, ${ehCNPJ(d.cpf) ? 'CNPJ' : 'CPF'} nº ${d.cpf}` : ''}, a importância de ${fmtMoeda(d.valor)} (${valorPorExtenso(d.valor)})${d.forma ? `, ${d.forma === 'Dinheiro' ? 'em dinheiro' : d.forma === 'Cartão' ? 'no cartão' : 'por ' + d.forma}` : ''}, ${d.valor < d.total - 0.005 ? 'como pagamento parcial dos' : 'referente aos'} serviços abaixo:`;
+  const linhas = pdf.splitTextToSize(limpo(texto).replace(/R\$ (?=\d)/g, 'R$\u00a0'), L).map(limpo); pdf.text(linhas, E, y, { lineHeightFactor: 1.5 }); y += linhas.length * 6.1 + 5;
+  pdf.setFillColor(241, 245, 249); pdf.rect(E, y - 5, L, 8, 'F'); letra(10, true); pdf.text('Serviço', E + 2, y + 0.3); pdf.text('Valor', D - 2, y + 0.3, { align: 'right' }); y += 9;
+  letra(10.5);
+  for (const i of d.itens) {
+    const t = pdf.splitTextToSize(limpo(i.desc), L - 42); caber(t.length * 5 + 4);
+    pdf.text(t, E + 2, y); pdf.text(limpo(fmtMoeda(i.valor)), D - 2, y, { align: 'right' });
+    y += t.length * 5; pdf.setDrawColor(225); pdf.line(E, y - 1, D, y - 1); y += 4.5;
+  }
+  const soma = (r, v, forte) => { caber(7); letra(10.5, forte); pdf.text(limpo(r), D - 44, y, { align: 'right' }); pdf.text(limpo(fmtMoeda(v)), D - 2, y, { align: 'right' }); y += 6.5; };
+  y += 1; if (d.desconto) { soma('Subtotal', d.soma); soma('Desconto', d.desconto); }
+  if (d.valor < d.total - 0.005) { soma('Total dos serviços', d.total); soma('Valor recebido', d.valor, true); } else soma('Total recebido', d.valor, true);
+  caber(78); y += 10; letra(11.5);
+  pdf.text('Para maior clareza, firmamos o presente recibo.', E, y); y += 14;
+  pdf.text(limpo(`Vacaria/RS, ${dataPorExtenso(d.data)}`), 105, y, { align: 'center' }); y += 10;
+  const a = d.assin || {};
+  if (a.imagem) { const f = Math.min(70 / a.larg, 26 / a.alt); pdf.addImage(a.imagem, 'PNG', 105 - a.larg * f / 2, y + 26 - a.alt * f, a.larg * f, a.alt * f); }
+  y += 27; pdf.setDrawColor(60); pdf.line(65, y, 145, y); y += 5.5;
+  letra(11, true); pdf.text(limpo(a.emitente || 'Pegoraro & Rigon Despachante Bélico'), 105, y, { align: 'center' });
+  if (a.documento) { y += 5; letra(10); pdf.text(limpo(`${ehCNPJ(a.documento) ? 'CNPJ' : 'CPF'} ${a.documento}`), 105, y, { align: 'center' }); }
+  pdf.setProperties({ title: limpo(`Recibo ${d.numero || ''} - ${d.nome}`) });
+  return pdf;
+}
+
+async function gerarReciboPDF() {
+  const st = window._recibo, r = _recCalc(); if (r.erro) return toast(r.erro, 'warning');
+  const v = id => document.getElementById(id).value.trim();
+  const d = { ...r, numero: st.orc.numero || '', nome: v('rec-nome'), cpf: v('rec-cpf'), data: v('rec-data') || hojeISO(), forma: v('rec-forma'), itens: st.itens.filter(i => i.on), assin: st.assin };
+  if (!d.nome) return toast('Informe de quem o valor foi recebido.', 'warning');
+  if (d.itens.some(i => !i.desc)) return toast('Há um serviço sem nome.', 'warning');
+  showLoading();
+  try {
+    const pdf = await _montarReciboPDF(d);
+    pdf.save(`Recibo ${d.numero} - ${d.nome}.pdf`.replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' '));
+    registrarHistCliente(st.orc.clienteId, 'Recibo gerado', `Orçamento ${d.numero}: ${fmtMoeda(d.valor)}`);
+    document.getElementById('modal-recibo')?.remove();
+    toast('Recibo gerado. O PDF está nos downloads.', 'success');
+  } catch (e) { toast(e.message, 'error'); } finally { hideLoading(); }
 }
 
 // Mostra as informações de um orçamento aprovado: observações de cada serviço + pagamento
@@ -25911,11 +26161,50 @@ function habGrupoRegistro(r, armasCli) {
   const cal = String(r.calibre || '');
   const ehLisa = /^\.?(10|12|16|20|24|28|32|36)\s*(GA|GAUGE)?$/i.test(cal.trim()) || /\bGA\b|\.410/i.test(cal);
   const ehLonga = /308|30.?06|223|5[.,]56|7[.,]62|6[.,]5|243|270|300|7MM/i.test(cal);
-  const esp = r.modalidade || (ehLisa ? 'Espingarda' : (ehLonga ? 'Carabina/Fuzil' : 'Pistola'));
+  // V6.39: modelo do clube que traz a espécie ("ARMA CURTA") em vez do calibre
+  const espDoc = _vipNorm(r.especie || '');
+  const tipoDoc = /CURTA|REVOLVER|PISTOLA/.test(espDoc) ? 'curta' : /LISA|ESPINGARDA/.test(espDoc) ? 'lisa' : /RAIADA|CARABINA|FUZIL|RIFLE/.test(espDoc) ? 'raiada' : '';
+  const esp = r.modalidade || { curta: 'Pistola', lisa: 'Espingarda', raiada: 'Carabina/Fuzil' }[tipoDoc] || (ehLisa ? 'Espingarda' : (ehLonga ? 'Carabina/Fuzil' : 'Pistola'));
   if (typeof regraGrupo !== 'function') return { grupo: '', como: '' };
   const rg = regraGrupo(esp, cal.split('/')[0], '', esp === 'Espingarda' ? 'Lisa' : 'Raiada');
   const tipo = _catTipo(esp, esp === 'Espingarda' ? 'Lisa' : 'Raiada');
-  return rg.grupo && tipo ? { grupo: `${tipo}-${rg.grupo.toLowerCase()}`, como: 'documento', arma: arma || null } : { grupo: '', como: '', arma: arma || null };
+  if (rg.grupo && tipo) return { grupo: `${tipo}-${rg.grupo.toLowerCase()}`, como: 'documento', arma: arma || null };
+  // Sem calibre conhecido: vale a espécie e o "uso permitido/restrito" escritos no documento
+  const uso = r.uso === 'restrito' || r.uso === 'permitido' ? r.uso : '';
+  let tp = tipoDoc || _catTipo(r.modalidade || '', '') || (cal.trim() ? tipo : '');
+  if (!tp && /LONGA/.test(espDoc) && uso) { // "ARMA LONGA" sem dizer a alma: só decide se o acervo tiver um único grupo de longa desse uso
+    const g = [...new Set((armasCli || []).filter(a => a.AtividadeCadastrada === 'Atirador').map(grupoArmaAtirador).filter(x => /^(raiada|lisa)-/.test(x) && x.endsWith(uso)))];
+    if (g.length === 1) return { grupo: g[0], como: 'documento', arma: arma || null };
+  }
+  return tp && uso ? { grupo: `${tp}-${uso}`, como: 'documento', arma: arma || null } : { grupo: '', como: '', arma: arma || null };
+}
+
+// ---- V6.39: conferência do SIGMA. A PF não aceita evento de habitualidade sem o número de SIGMA da arma. ----
+function habTemSigma(r) { const d = String((r && r.sigma) || '').replace(/\D/g, ''); return d.length >= 4 && !/^0+$/.test(d); }
+const _habBase = r => [r.data, r.hora || '', r.qtd, _vipNorm(r.evento || '')].join('|');
+// O mesmo evento lido de novo, agora com o SIGMA certo (antes veio vazio ou com o calibre no lugar): substitui o antigo.
+function _habCorrige(novo, antigo) { return habTemSigma(novo) && !habTemSigma(antigo) && _habBase(novo) === _habBase(antigo) && (!antigo.calibre || !novo.calibre || _vipNorm(antigo.calibre) === _vipNorm(novo.calibre)); }
+// O clube emite o mesmo período em dois modelos (por calibre ou por espécie). O mesmo dia, no mesmo grupo de
+// armas e no mesmo clube, é a mesma habitualidade: não entra duas vezes nem aparece como "faltando".
+function _habMesmoDiaOutroModelo(a, b) { return a.data === b.data && !a.calibre !== !b.calibre && !!a.grupo && a.grupo === b.grupo && _vipNorm(a.clube || '') === _vipNorm(b.clube || ''); }
+// Junta os arquivos aos registros que já existem. Devolve o que entra e o que é substituído.
+function _habMesclar(base, arquivos, armasCli) {
+  const chaves = new Set((base || []).map(_habChave)), atuais = (base || []).map(r => ({ ...r, grupo: habGrupoRegistro(r, armasCli).grupo }));
+  const novos = [], trocados = new Set(), porDia = {};
+  atuais.forEach((r, i) => { r._i = i; (porDia[r.data] = porDia[r.data] || []).push(r); });
+  // primeiro o modelo por calibre, que é o mais detalhado
+  [...(arquivos || [])].sort((a, b) => (b.registros || []).filter(r => r.calibre).length - (a.registros || []).filter(r => r.calibre).length).forEach(a => {
+    (a.registros || []).forEach(x => {
+      const k = _habChave(x); if (chaves.has(k)) return;
+      const n = { ...x, clube: a.clube || '', arquivo: a.nome, grupo: habGrupoRegistro(x, armasCli).grupo };
+      const dia = porDia[x.data] = porDia[x.data] || [];
+      const iguais = dia.filter(r => _habMesmoDiaOutroModelo(n, r));
+      if (iguais.length && (!habTemSigma(n) || iguais.some(habTemSigma))) return;
+      dia.filter(r => r._i != null && _habCorrige(n, r)).forEach(r => trocados.add(r._i));
+      chaves.add(k); novos.push(n); dia.push(n);
+    });
+  });
+  return { novos, trocados };
 }
 
 const HAB_DATA_INICIO = '2023-12-22';
@@ -25990,11 +26279,12 @@ async function renderPerfilHabitualidades(cliente, armasCli) {
     const linhas = periodos.map(per => {
       const res = habResumoPeriodo(doGrupo, per);
       const c = habCumpre(res, nivel);
+      const comSigma = habResumoPeriodo(doGrupo.filter(habTemSigma), per), semSigma = res.dias - comSigma.dias, cSig = habCumpre(comSigma, nivel);
       return `<tr style="${per.atual ? 'background:#f0f9ff' : ''}">
         <td style="white-space:nowrap">${fmtDate(per.ini)} a ${fmtDate(per.fim)}${per.atual ? ' <span class="badge badge-blue">Período atual</span>' : ''}</td>
-        <td style="text-align:center;font-weight:700;font-size:15px">${res.dias}</td>
+        <td style="text-align:center;font-weight:700;font-size:15px">${res.dias}${semSigma ? `<div class="hab-sem-sigma" style="font-size:11px;font-weight:600;color:#b91c1c;white-space:nowrap" title="Nestes dias nenhum evento do grupo tem o número de SIGMA. A PF não aceita."><i class="bi bi-exclamation-triangle-fill"></i> ${semSigma} sem SIGMA</div>` : ''}</td>
         <td style="text-align:center">${res.comps}${res.comps ? `<div style="font-size:11px;color:var(--text-muted)">${res.compsEst} est.+ · ${res.compsNac} nac.+</div>` : ''}</td>
-        <td>${c.ok ? `<span class="badge badge-green"><i class="bi bi-check-circle-fill"></i> Cumpre o Nível ${esc(nivel)}</span>` : `<span class="badge ${per.atual ? 'badge-orange' : 'badge-red'}" title="${esc(c.falta.join(' · '))}">Faltam ${esc(c.falta.join(' · '))}</span>`}</td>
+        <td>${c.ok ? `<span class="badge badge-green"><i class="bi bi-check-circle-fill"></i> Cumpre o Nível ${esc(nivel)}</span>` : `<span class="badge ${per.atual ? 'badge-orange' : 'badge-red'}" title="${esc(c.falta.join(' · '))}">Faltam ${esc(c.falta.join(' · '))}</span>`}${c.ok && !cSig.ok ? `<div style="font-size:11.5px;color:#b91c1c;margin-top:4px"><i class="bi bi-exclamation-triangle-fill"></i> Só com os eventos que têm SIGMA, faltam ${esc(cSig.falta.join(' · '))}</div>` : ''}</td>
       </tr>`;
     }).join('');
     return `<div class="card" style="margin-bottom:14px">
@@ -26073,9 +26363,9 @@ function verRegistrosHabitualidade(grupoKey) {
       <thead><tr><th>Data e hora</th><th>SIGMA</th><th>Calibre</th><th>Arma</th><th>Qtd. munição</th><th>Evento</th><th>Clube / arquivo</th></tr></thead>
       <tbody>${regs.map(r => `<tr>
         <td style="white-space:nowrap">${fmtDate(r.data)} ${esc(r.hora || '')}</td>
-        <td>${esc(r.sigma || '—')}</td>
-        <td style="white-space:nowrap">${esc(r.calibre || '—')}</td>
-        <td style="font-size:12px">${r.armaDesc ? esc(r.armaDesc) : `<span style="color:var(--text-muted)">${r.grupoComo === 'documento' ? 'pelo documento' : 'não cadastrada'}</span>`}</td>
+        <td>${habTemSigma(r) ? esc(r.sigma) : `<span style="color:#b91c1c;font-weight:600;white-space:nowrap" title="A PF não aceita evento sem o número de SIGMA"><i class="bi bi-exclamation-triangle-fill"></i> sem SIGMA</span>`}</td>
+        <td style="white-space:nowrap">${esc(r.calibre || r.especie || '—')}</td>
+        <td style="font-size:12px">${r.armaDesc ? esc(r.armaDesc) : `<span style="color:var(--text-muted)">${habTemSigma(r) ? 'do clube ou de outra pessoa (conta normalmente)' : 'não informada'}${r.grupoComo === 'documento' ? ' · grupo pelo documento' : ''}</span>`}</td>
         <td style="text-align:center">${esc(String(r.qtd ?? ''))}</td>
         <td style="font-size:12px">${r.tipo === 'competicao' ? `<span class="badge badge-purple">Competição${r.ambito && r.ambito !== 'clube' ? ' ' + esc(r.ambito) : ''}</span> ` : ''}${esc(r.evento || '')}</td>
         <td style="font-size:11.5px;color:var(--text-muted)">${esc(r.clube || '')}${r.arquivo ? `<br>${esc(r.arquivo)}` : ''}</td>
@@ -26089,29 +26379,37 @@ function verRegistrosHabitualidade(grupoKey) {
 async function importarHabitualidades(clienteId) {
   const cliente = window._habClientePerfil && String(window._habClientePerfil.id) === String(clienteId) ? window._habClientePerfil : await App.graph.getItem(CONFIG.listas.clientes, clienteId);
   showLoading();
-  let r, existentes;
-  try { [r, existentes] = await Promise.all([waApi('/habitualidades/cliente/' + encodeURIComponent(clienteId)), _habCarregar()]); }
+  let r, existentes, armasCli;
+  try {
+    [r, existentes, armasCli] = await Promise.all([waApi('/habitualidades/cliente/' + encodeURIComponent(clienteId)), _habCarregar(), App.getArmas()]);
+    armasCli = (armasCli || []).filter(a => String(a.ClienteId) === String(clienteId));
+  }
   catch (e) { hideLoading(); toast('Não foi possível ler as pastas: ' + e.message, 'error'); return; }
   hideLoading();
   const arquivos = (r.arquivos || []).filter(a => a.ehHabitualidade && (a.registros || []).length);
   if (!arquivos.length) { toast('Nenhum arquivo de habitualidade encontrado nas pastas do cliente (procuro PDFs com "habitualidade" ou "Anexo E" no nome).', 'warning'); return; }
   const doc = existentes.find(h => String(h.clienteId) === String(clienteId));
-  const chaves = new Set((doc ? doc.registros : []).map(_habChave));
+  const base = doc ? doc.registros || [] : [];
+  const sigmasCli = new Set(armasCli.map(a => String(a.NumeroSIGMA || '').replace(/\D/g, '')).filter(Boolean));
   const cpfCli = String(cliente.CPF || '').replace(/\D/g, '');
-  window._habImport = { clienteId, arquivos: arquivos.map(a => {
-    const novos = a.registros.filter(x => !chaves.has(_habChave(x)));
+  window._habImport = { clienteId, base, armasCli, arquivos: arquivos.map(a => {
+    const novos = _habMesclar(base, [a], armasCli).novos;
+    const semSigma = a.registros.filter(x => !habTemSigma(x));
+    const deFora = new Set(a.registros.filter(x => habTemSigma(x) && !sigmasCli.has(String(x.sigma).replace(/\D/g, ''))).map(x => x.sigma)).size;
     const cpfOk = !a.cpf || !cpfCli || String(a.cpf).replace(/\D/g, '') === cpfCli;
-    const faltando = _habFaltandoNoArquivo(doc ? doc.registros : [], a);
-    return { ...a, novos, faltando, cpfOk, marcado: cpfOk && novos.length > 0 };
+    const faltando = _habFaltandoNoArquivo(base, a, armasCli);
+    return { ...a, novos, semSigma, deFora, faltando, cpfOk, marcado: cpfOk && novos.length > 0 };
   }) };
   _habRenderImport();
   const totFalt = window._habImport.arquivos.reduce((n, a) => n + a.faltando.length, 0);
   if (totFalt) toast(`Atenção: ${totFalt} habitualidade(s) já cadastrada(s) não constam no(s) arquivo(s) — veja a lista na janela.`, 'warning');
+  const totSem = window._habImport.arquivos.reduce((n, a) => n + a.semSigma.length, 0);
+  if (totSem) toast(`Atenção: ${totSem} evento(s) sem número de SIGMA. A PF não aceita — veja a lista na janela.`, 'error');
 }
 // Habitualidades já cadastradas (do mesmo clube do arquivo) que NÃO aparecem no arquivo novo.
 // Só olha o período que o arquivo cobre (da 1ª data do arquivo até a emissão / última data),
 // e compara por data + hora + SIGMA (o texto do evento pode mudar um pouco entre emissões).
-function _habFaltandoNoArquivo(existentes, arq) {
+function _habFaltandoNoArquivo(existentes, arq, armasCli) {
   const regsArq = (arq && arq.registros) || [];
   if (!regsArq.length || !(existentes || []).length) return [];
   const chave = (r) => [r.data, r.hora || '', String(r.sigma || '').replace(/\D/g, '')].join('|');
@@ -26124,7 +26422,9 @@ function _habFaltandoNoArquivo(existentes, arq) {
     const mesmaOrigem = clubeArq ? _vipNorm(r.clube || '') === clubeArq : (r.arquivo && r.arquivo === arq.nome);
     if (!mesmaOrigem) return false;
     if (!r.data || (ini && r.data < ini) || (fim && r.data > fim)) return false;
-    return !noArquivo.has(chave(r));
+    if (noArquivo.has(chave(r)) || regsArq.some(x => x.data === r.data && _habCorrige(x, r))) return false;
+    const comGrupo = { ...r, grupo: habGrupoRegistro(r, armasCli).grupo };
+    return !regsArq.some(x => x.data === r.data && _habMesmoDiaOutroModelo({ ...x, clube: arq.clube || '', grupo: habGrupoRegistro(x, armasCli).grupo }, comGrupo));
   }).sort((x, y) => ((x.data || '') + (x.hora || '')).localeCompare((y.data || '') + (y.hora || '')));
 }
 function _habRenderImport() {
@@ -26133,7 +26433,7 @@ function _habRenderImport() {
   const m = document.createElement('div');
   m.id = 'modal-hab-import';
   m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px';
-  const totNovos = st.arquivos.filter(a => a.marcado).reduce((n, a) => n + a.novos.length, 0);
+  const totNovos = _habMesclar(st.base, st.arquivos.filter(a => a.marcado), st.armasCli).novos.length;
   m.innerHTML = `<div style="background:#fff;border-radius:12px;padding:20px;max-width:760px;width:100%;max-height:85vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.25)">
     <h3 style="margin:0 0 6px;font-size:15px"><i class="bi bi-cloud-download me-2"></i>Importar Habitualidades</h3>
     <p style="font-size:12.5px;color:var(--text-muted);margin:0 0 12px">Arquivos de habitualidade (ANEXO E) encontrados nas pastas do cliente. Registros que já estão no sistema não são duplicados.</p>
@@ -26143,6 +26443,13 @@ function _habRenderImport() {
         <div><a href="${esc(a.webUrl || '#')}" target="_blank" rel="noopener" onclick="event.stopPropagation()"><strong>${esc(a.nome)}</strong></a></div>
         <div style="font-size:12px;color:var(--text-muted)">${esc(a.clube || 'Clube não identificado')}${a.emissao ? ' · emitido em ' + fmtDate(a.emissao) : ''} · ${a.registros.length} registro(s) · <strong style="color:${a.novos.length ? 'var(--success)' : 'var(--text-muted)'}">${a.novos.length} novo(s)</strong></div>
         ${a.cpfOk ? '' : `<div style="font-size:12px;color:#b91c1c;margin-top:2px"><i class="bi bi-exclamation-triangle-fill"></i> CPF do documento (${esc(a.cpf)}) diferente do CPF do cliente — ${esc(a.nome ? '' : '')}confira antes de importar.</div>`}
+        ${a.semSigma.length ? `<details class="hab-alerta-sigma" ${a.semSigma.length <= 12 ? 'open' : ''} style="font-size:12px;color:#991b1b;background:#fef2f2;border:1px solid #fca5a5;border-radius:6px;padding:6px 8px;margin-top:6px" onclick="event.stopPropagation()">
+          <summary style="font-weight:700;cursor:pointer"><i class="bi bi-exclamation-triangle-fill"></i> ${a.semSigma.length} evento(s) sem número de SIGMA — a PF não aceita</summary>
+          <div style="margin:4px 0">Peça ao clube para emitir de novo com o SIGMA preenchido, mesmo quando a arma é do clube ou de outra pessoa.</div>
+          <div style="max-height:180px;overflow-y:auto"><table style="width:100%;font-size:11.5px"><thead><tr><th style="text-align:left">Data e hora</th><th style="text-align:left">Calibre / espécie</th><th style="text-align:left">Uso</th><th style="text-align:left">Munição</th><th style="text-align:left">Evento</th></tr></thead>
+          <tbody>${a.semSigma.map(f => `<tr><td style="white-space:nowrap">${fmtDate(f.data)} ${esc(f.hora || '')}</td><td>${esc(f.calibre || f.especie || '—')}</td><td>${esc(f.uso || '')}</td><td>${esc(String(f.qtd ?? ''))}</td><td>${esc(f.evento || '')}</td></tr>`).join('')}</tbody></table></div>
+        </details>` : `<div style="font-size:12px;color:#15803d;margin-top:2px"><i class="bi bi-check-circle-fill"></i> Todos os eventos têm número de SIGMA.</div>`}
+        ${a.deFora ? `<div style="font-size:12px;color:var(--text-muted);margin-top:4px"><i class="bi bi-info-circle"></i> ${a.deFora} número(s) de SIGMA não são de armas deste cliente (arma do clube ou de outra pessoa). <strong>Esses eventos contam normalmente</strong>, no grupo do calibre ou da espécie que está no documento.</div>` : ''}
         ${(a.faltando || []).length ? `<div style="font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;padding:6px 8px;margin-top:6px" onclick="event.preventDefault();event.stopPropagation()">
           <div style="font-weight:700"><i class="bi bi-exclamation-triangle-fill"></i> ${a.faltando.length} habitualidade(s) já cadastrada(s) não consta(m) neste arquivo:</div>
           <table style="width:100%;font-size:11.5px;margin-top:4px"><thead><tr><th style="text-align:left">Data e hora</th><th style="text-align:left">SIGMA</th><th style="text-align:left">Calibre</th><th style="text-align:left">Evento</th><th style="text-align:left">Veio do arquivo</th></tr></thead>
@@ -26166,24 +26473,19 @@ async function _habConfirmarImport() {
   showLoading();
   try {
     const armasCli = (await App.getArmas()).filter(a => String(a.ClienteId) === String(st.clienteId));
-    const todos = await _habCarregar();
+    const lidos = await App.graph._readFile('habitualidades'); // se a leitura falhar, para aqui e não grava nada
+    const todos = Array.isArray(lidos) ? lidos : [];
     let doc = todos.find(h => String(h.clienteId) === String(st.clienteId));
     if (!doc) { doc = { id: String(st.clienteId), clienteId: String(st.clienteId), registros: [], arquivos: [] }; todos.push(doc); }
-    const chaves = new Set(doc.registros.map(_habChave));
-    let n = 0;
-    sel.forEach(a => {
-      a.novos.forEach(x => {
-        const k = _habChave(x); if (chaves.has(k)) return; chaves.add(k);
-        doc.registros.push({ ...x, clube: a.clube || '', arquivo: a.nome, grupo: habGrupoRegistro(x, armasCli).grupo });
-        n++;
-      });
-      doc.arquivos = (doc.arquivos || []).filter(f => f.id !== a.id).concat([{ id: a.id, nome: a.nome, webUrl: a.webUrl, clube: a.clube, emissao: a.emissao }]);
-    });
+    const { novos, trocados } = _habMesclar(doc.registros || [], sel, armasCli), n = novos.length;
+    doc.registros = (doc.registros || []).filter((r, i) => !trocados.has(i)).concat(novos);
+    sel.forEach(a => { doc.arquivos = (doc.arquivos || []).filter(f => f.id !== a.id).concat([{ id: a.id, nome: a.nome, webUrl: a.webUrl, clube: a.clube, emissao: a.emissao }]); });
+    const semSigma = novos.filter(x => !habTemSigma(x)).length;
     doc.registros.sort((x, y) => (y.data + y.hora).localeCompare(x.data + x.hora));
     doc.atualizadoEm = new Date().toISOString();
     doc.atualizadoPor = getCurrentUserName();
     await App.graph._writeFile('habitualidades', todos);
-    await registrarHistCliente(st.clienteId, 'Habitualidades importadas', `${n} registro(s) de ${sel.map(a => a.nome).join(', ')}`);
+    await registrarHistCliente(st.clienteId, 'Habitualidades importadas', `${n} registro(s) de ${sel.map(a => a.nome).join(', ')}${semSigma ? ` — ${semSigma} sem número de SIGMA` : ''}`);
     document.getElementById('modal-hab-import')?.remove();
     toast(`${n} habitualidade(s) importada(s).`, 'success');
     window._habImport = null;
