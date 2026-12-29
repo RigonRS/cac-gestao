@@ -5017,7 +5017,8 @@ async function renderConsultaProcessos() {
         <button class="btn btn-outline btn-sm" onclick="imprimirConsultaProcessos()" title="Imprimir / salvar em PDF a lista atual"><i class="bi bi-printer me-1"></i>Imprimir PDF</button>
       </div>
       <div class="table-wrapper">
-        <table>
+        <style>.tab-consulta th,.tab-consulta td{padding-left:7px;padding-right:7px}.tab-consulta th{white-space:normal!important;letter-spacing:0}.tab-consulta .badge{white-space:nowrap}</style>
+        <table class="tab-consulta">
           <thead><tr>
             ${thSort('cliente','Cliente')}
             <th style="white-space:nowrap">CPF e Senha GOV</th>
